@@ -4,6 +4,7 @@ import {
   listIntegrationDefinitions,
   listNodeDefinitions,
   validateNodeConfig,
+  validateWorkflowGraph,
 } from './index.js';
 
 describe('Phase 6 Integration Registry', () => {
@@ -25,5 +26,23 @@ describe('Phase 6 Integration Registry', () => {
       const res = validateNodeConfig(node.type, node.defaultConfig);
       expect(res.success).toBe(true);
     }
+  });
+
+  it('detects incompatible data mappings between upstream nodes, Data Transform, and Google Sheets', () => {
+    const res = validateWorkflowGraph(
+      [
+        { id: 'n1', type: 'manual_trigger', category: 'trigger', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+        { id: 'n2', type: 'github_list_commits', category: 'action', label: 'Commits', position: { x: 200, y: 0 }, config: { owner: 'octocat', repo: 'Hello-World' } },
+        { id: 'n3', type: 'data_transform', category: 'action', label: 'Transform', position: { x: 400, y: 0 }, config: { mappingsJson: '{"values":"$.records"}' } },
+        { id: 'n4', type: 'google_sheets_append_rows', category: 'action', label: 'Sheets', position: { x: 600, y: 0 }, config: { spreadsheetIdOrUrl: 'sheet1', range: 'Bulk_Test!A:F', valuesJson: '' } },
+      ],
+      [
+        { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'out', targetHandle: 'in' },
+      ],
+    );
+    expect(res.issues.some((i) => i.code === 'INCOMPATIBLE_FIELD_PATH')).toBe(true);
+    expect(res.issues.some((i) => i.code === 'INVALID_SHEETS_VALUES')).toBe(true);
   });
 });

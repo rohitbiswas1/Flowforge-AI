@@ -20,6 +20,8 @@ import {
 import { executeGmailNode, sanitizeHtmlForEmail } from './integrations/providers/gmail.js';
 import { executeTelegramNode, verifyTelegramCredential } from './integrations/providers/telegram.js';
 import { generateWorkflowWithAi } from './ai/workflow-generator.js';
+import { getNodeExecutor } from './engine/executors.js';
+import { resolveExpressionValue } from './engine/expressions.js';
 import type { NodeExecutionContext } from './engine/types.js';
 import type { ExpressionScope } from './engine/expressions.js';
 
@@ -420,5 +422,101 @@ describe('Phase 6: External Integrations & Security', () => {
     );
     expect(proposal.graph.nodes).toHaveLength(3);
     expect(proposal.requiredCredentials[0]?.provider).toBe('github');
+  });
+
+  it('preserves array types in expressions, parses fenced JSON, maps arrayPath in Data Transform, and bulk appends 6-column rows', async () => {
+    const fencedText =
+      '```json\n' +
+      JSON.stringify({
+        records: [
+          {
+            Name: 'The Octocat',
+            Project: 'Hello-World',
+            'Role / Task': 'Merge pull request #6',
+            Status: 'Completed',
+            Priority: 'Medium',
+            'Start Date': '2012-03-06',
+          },
+          {
+            Name: 'Johnneylee',
+            Project: 'Hello-World',
+            'Role / Task': '=CMD("calc")',
+            Status: 'Completed',
+            Priority: 'Medium',
+            'Start Date': '2011-09-14',
+          },
+        ],
+      }) +
+      '\n```';
+
+    const jsonParser = getNodeExecutor('json_parser')!;
+    const parsedRes = await jsonParser({
+      node: {
+        id: 'n4',
+        type: 'json_parser',
+        category: 'action',
+        label: 'JSON Parser',
+        position: { x: 0, y: 0 },
+        config: { inputField: 'text', strictMode: true, onInvalidJson: 'fail' },
+      },
+      input: { text: fencedText },
+      context: mockContext(),
+    });
+
+    const dataTransform = getNodeExecutor('data_transform')!;
+    const transformedRes = await dataTransform({
+      node: {
+        id: 'n5',
+        type: 'data_transform',
+        category: 'action',
+        label: 'Transform',
+        position: { x: 0, y: 0 },
+        config: {
+          arrayPath: 'records',
+          mappingsJson: '{}',
+          selectFields: 'Name, Project, Role / Task, Status, Priority, Start Date',
+        },
+      },
+      input: parsedRes.output,
+      context: mockContext(),
+    });
+
+    expect(Array.isArray(transformedRes.output)).toBe(true);
+    const resolved = resolveExpressionValue('{{input}}', {
+      ...emptyScope,
+      input: transformedRes.output,
+    });
+    expect(Array.isArray(resolved)).toBe(true);
+    expect((resolved as unknown[]).length).toBe(2);
+
+    let sentValues: unknown[][] = [];
+    const mockSheetsFetch = (async (_url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { values: unknown[][] };
+      sentValues = body.values;
+      return new Response(
+        JSON.stringify({ updates: { updatedRange: 'Bulk_Test!A2:F3', updatedRows: 2 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const appendRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: '1a49hrM5-ukJV-mS6978VdfV-Je0YD9X9WzxPpA2HVa8',
+        range: 'Bulk_Test!A:F',
+        valuesJson: '{{input}}',
+        valueInputOption: 'USER_ENTERED',
+        escapeFormulaInjection: true,
+      },
+      { ...emptyScope, input: transformedRes.output },
+      mockContext(),
+      'ya29.mock-token',
+      mockSheetsFetch,
+    );
+
+    expect((appendRes.output as { updatedRows: number }).updatedRows).toBe(2);
+    expect(sentValues).toHaveLength(2);
+    expect(sentValues[0]).toHaveLength(6);
+    expect(sentValues[1]?.[2]).toBe("'=CMD(\"calc\")");
   });
 });

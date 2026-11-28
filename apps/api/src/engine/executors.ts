@@ -361,7 +361,14 @@ const dataTransformExecutor: NodeExecutor = async ({ node, input, context }) => 
     return out;
   };
 
-  const output = Array.isArray(input) ? input.map(transformRecord) : transformRecord(input);
+  const sourceInput =
+    cfg.arrayPath.trim().length > 0 && !Array.isArray(input)
+      ? getBySafePath(input, cfg.arrayPath.trim())
+      : input;
+
+  const output = Array.isArray(sourceInput)
+    ? sourceInput.map(transformRecord)
+    : transformRecord(sourceInput);
   return { output, activeOutputPorts: ['out'] };
 };
 
@@ -384,7 +391,12 @@ const jsonParserExecutor: NodeExecutor = async ({ node, input }) => {
   }
 
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const cleaned = raw
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned) as unknown;
     return { output: parsed, activeOutputPorts: ['out'] };
   } catch {
     if (cfg.onInvalidJson === 'fallback_empty') {

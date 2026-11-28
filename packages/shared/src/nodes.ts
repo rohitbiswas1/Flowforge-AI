@@ -85,6 +85,7 @@ export const HttpRequestConfigSchema = z.object({
 });
 
 export const DataTransformConfigSchema = z.object({
+  arrayPath: z.string().trim().max(120).default(''),
   mappingsJson: z.string().max(8000).default('{"id": "$.id"}'),
   renameFieldsJson: z.string().max(4000).default('{}'),
   selectFields: z.string().max(1000).default(''),
@@ -313,12 +314,20 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     outputs: [{ id: 'out', label: 'Transformed', dataType: 'json' }],
     configSchema: DataTransformConfigSchema,
     defaultConfig: {
+      arrayPath: '',
       mappingsJson: '{"id": "$.id"}',
       renameFieldsJson: '{}',
       selectFields: '',
       defaultsJson: '{}',
     },
     fields: [
+      {
+        name: 'arrayPath',
+        label: 'Array Field Path (optional)',
+        type: 'text',
+        placeholder: 'commits',
+        helperText: 'When input is an object containing an array (e.g. commits), map each item.',
+      },
       { name: 'mappingsJson', label: 'Field Mapping (JSON)', type: 'json' },
       { name: 'renameFieldsJson', label: 'Rename Fields (JSON)', type: 'json' },
       { name: 'selectFields', label: 'Select Fields (comma-separated)', type: 'text', placeholder: 'id, title, url' },

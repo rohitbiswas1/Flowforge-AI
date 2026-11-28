@@ -33,26 +33,34 @@ function normalizeRowsTo2DArray(
   rawValues: unknown,
   escapeFormulaInjection: boolean,
 ): Array<Array<string | number | boolean>> {
-  if (!Array.isArray(rawValues)) {
-    if (rawValues && typeof rawValues === 'object') {
-      const vals = Object.values(rawValues as Record<string, unknown>);
+  let unwrapped = rawValues;
+  if (!Array.isArray(unwrapped) && unwrapped && typeof unwrapped === 'object') {
+    const rec = unwrapped as Record<string, unknown>;
+    if (Array.isArray(rec.values)) unwrapped = rec.values;
+    else if (Array.isArray(rec.rows)) unwrapped = rec.rows;
+    else if (Array.isArray(rec.records)) unwrapped = rec.records;
+  }
+
+  if (!Array.isArray(unwrapped)) {
+    if (unwrapped && typeof unwrapped === 'object' && Object.keys(unwrapped).length > 0) {
+      const vals = Object.values(unwrapped as Record<string, unknown>);
       return [vals.map((v) => sanitizeSheetCell(v, escapeFormulaInjection))];
     }
     throw new PermanentNodeError('Google Sheets values must be a JSON array of rows or objects.');
   }
-  if (rawValues.length === 0) return [];
-  if (Array.isArray(rawValues[0])) {
-    return (rawValues as unknown[][]).map((row) =>
+  if (unwrapped.length === 0) return [];
+  if (Array.isArray(unwrapped[0])) {
+    return (unwrapped as unknown[][]).map((row) =>
       row.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection)),
     );
   }
-  if (typeof rawValues[0] === 'object' && rawValues[0] !== null) {
-    const keys = Object.keys(rawValues[0] as Record<string, unknown>);
-    return (rawValues as Array<Record<string, unknown>>).map((obj) =>
+  if (typeof unwrapped[0] === 'object' && unwrapped[0] !== null) {
+    const keys = Object.keys(unwrapped[0] as Record<string, unknown>);
+    return (unwrapped as Array<Record<string, unknown>>).map((obj) =>
       keys.map((k) => sanitizeSheetCell(obj[k], escapeFormulaInjection)),
     );
   }
-  return [rawValues.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection))];
+  return [unwrapped.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection))];
 }
 
 function mapSheetsError(status: number, body: unknown, secrets: string[]): Error {
@@ -222,6 +230,11 @@ export async function executeGoogleSheetsNode(
       if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
       const range = resolveTemplateString(cfg.range, scope).trim();
       const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
+      if (resolvedValues === undefined || resolvedValues === null || resolvedValues === '') {
+        throw new PermanentNodeError(
+          `Google Sheets values expression "${cfg.valuesJson}" resolved to empty/undefined. Check upstream node output.`,
+        );
+      }
       const parsedValues =
         typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
       let rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);
@@ -269,6 +282,11 @@ export async function executeGoogleSheetsNode(
       if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
       const range = resolveTemplateString(cfg.range, scope).trim();
       const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
+      if (resolvedValues === undefined || resolvedValues === null || resolvedValues === '') {
+        throw new PermanentNodeError(
+          `Google Sheets values expression "${cfg.valuesJson}" resolved to empty/undefined. Check upstream node output.`,
+        );
+      }
       const parsedValues =
         typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
       const rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);

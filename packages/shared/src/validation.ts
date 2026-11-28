@@ -285,6 +285,93 @@ export function validateWorkflowGraph(
     }
   }
 
+  // 6. Static data-mapping compatibility checks
+  const incomingByTarget = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = incomingByTarget.get(edge.target) ?? [];
+    list.push(edge.source);
+    incomingByTarget.set(edge.target, list);
+  }
+
+  const KNOWN_ARRAY_OUTPUT_FIELD: Record<string, string> = {
+    github_list_repositories: 'repositories',
+    github_list_issues: 'issues',
+    github_list_pull_requests: 'pullRequests',
+    github_list_commits: 'commits',
+    gmail_search_messages: 'messages',
+    google_sheets_get_rows: 'rows',
+    google_sheets_find_rows: 'matches',
+  };
+
+  for (const node of nodes) {
+    const upstreamIds = incomingByTarget.get(node.id) ?? [];
+    const upstreamNodes = upstreamIds
+      .map((id) => nodeMap.get(id))
+      .filter((n): n is WorkflowNode => Boolean(n));
+
+    if (node.type === 'data_transform') {
+      const cfg = (node.config ?? {}) as { mappingsJson?: string; arrayPath?: string };
+      const mappingsText = String(cfg.mappingsJson ?? '');
+      for (const up of upstreamNodes) {
+        const expectedField = KNOWN_ARRAY_OUTPUT_FIELD[up.type];
+        if (expectedField && mappingsText.includes('$.records')) {
+          issues.push({
+            severity: 'warning',
+            code: 'INCOMPATIBLE_FIELD_PATH',
+            message: `Node "${node.label}" references "$.records", but upstream "${up.label}" outputs "${expectedField}".`,
+            nodeId: node.id,
+          });
+        }
+      }
+    }
+
+    if (node.type === 'google_sheets_append_rows' || node.type === 'google_sheets_update_rows') {
+      const cfg = (node.config ?? {}) as { valuesJson?: string };
+      const valuesRaw = String(cfg.valuesJson ?? '').trim();
+      if (!valuesRaw) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_SHEETS_VALUES',
+          message: `Node "${node.label}" requires a JSON array or expression in valuesJson.`,
+          nodeId: node.id,
+        });
+      } else if (!valuesRaw.includes('{{')) {
+        try {
+          const parsed = JSON.parse(valuesRaw);
+          if (!Array.isArray(parsed)) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_SHEETS_VALUES',
+              message: `Node "${node.label}" valuesJson must be a JSON array or {{expression}}.`,
+              nodeId: node.id,
+            });
+          }
+        } catch {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_SHEETS_VALUES',
+            message: `Node "${node.label}" valuesJson is neither valid JSON nor a {{expression}}.`,
+            nodeId: node.id,
+          });
+        }
+      } else if (valuesRaw === '{{input.values}}') {
+        for (const up of upstreamNodes) {
+          if (up.type === 'data_transform') {
+            const upCfg = (up.config ?? {}) as { mappingsJson?: string; arrayPath?: string };
+            if (upCfg.arrayPath || (upCfg.mappingsJson && !upCfg.mappingsJson.includes('"values"'))) {
+              issues.push({
+                severity: 'warning',
+                code: 'DATA_MAPPING_MISMATCH',
+                message: `Node "${node.label}" reads "{{input.values}}", which may be undefined from "${up.label}". Use "{{input}}" when Data Transform outputs an array.`,
+                nodeId: node.id,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
   const hasErrors = issues.some((i) => i.severity === 'error');
   const executionReady = !hasErrors && nodes.length > 0 && triggers.length > 0;
 
