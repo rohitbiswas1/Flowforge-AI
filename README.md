@@ -19,6 +19,7 @@ FlowForge AI is an open-source, self-hostable intelligent automation platform. C
 - [Expression Syntax](docs/EXPRESSION_SYNTAX.md)
 - [Queue Architecture](docs/QUEUE_ARCHITECTURE.md)
 - [Security](docs/SECURITY.md)
+- [AI Workflow Generator](docs/AI_WORKFLOW_GENERATOR.md)
 - [API Reference](docs/API.md)
 - [Visual Workflow Editor](docs/EDITOR.md)
 - [Node Development Guide](docs/NODE_DEVELOPMENT.md)
@@ -28,6 +29,7 @@ FlowForge AI is an open-source, self-hostable intelligent automation platform. C
 - [Phase 2 Summary](docs/PHASE_2_SUMMARY.md)
 - [Phase 3 Summary](docs/PHASE_3_SUMMARY.md)
 - [Phase 4 Summary](docs/PHASE_4_SUMMARY.md)
+- [Phase 5 Summary](docs/PHASE_5_SUMMARY.md)
 - [Development Progress](PROGRESS.md)
 
 ## Local Development (Optimized for 8 GB RAM)

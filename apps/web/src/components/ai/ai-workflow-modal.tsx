@@ -1,0 +1,402 @@
+'use client';
+
+import * as React from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import { detectPromptLanguage, type WorkflowGraph } from '@flowforge/shared';
+import { useApp } from '@/components/providers/app-provider';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+
+interface AiStatusResponse {
+  configured: boolean;
+  serverKeyConfigured: boolean;
+  defaultModel: string;
+  suggestedModels: string[];
+  workspaceGeminiCredentials: Array<{ id: string; name: string; maskedPreview: string }>;
+}
+
+export interface AiProposal {
+  graph: WorkflowGraph;
+  detectedLanguage: 'en' | 'hi' | 'bn';
+  explanation: string;
+  nodeExplanations: Record<string, string>;
+  requiredCredentials: Array<{ nodeId: string; provider: string; reason: string }>;
+  missingParameters: Array<{ nodeId: string; field: string; reason: string }>;
+  clarificationQuestions: string[];
+  warnings: string[];
+  assumptions: string[];
+  unsupportedRequests: Array<{ requested: string; alternative: string }>;
+  changeSummary?: string[];
+  diff?: {
+    addedNodes: string[];
+    removedNodes: string[];
+    modifiedNodes: string[];
+    addedEdges: number;
+    removedEdges: number;
+  };
+  meta: {
+    model: string;
+    latencyMs: number;
+    repairAttempts: number;
+    validationLatencyMs: number;
+  };
+}
+
+const EXAMPLE_PROMPTS = [
+  {
+    label: 'Public API Filter',
+    text: 'Fetch todo items from https://jsonplaceholder.typicode.com/todos, filter completed equals true, and save the result.',
+  },
+  {
+    label: 'Conditional Alert',
+    text: 'Check an API endpoint with HTTP Request, branch with If/Else on status 200, and log success or warning.',
+  },
+  {
+    label: 'Hindi (हिन्दी)',
+    text: 'हर सुबह एक API से डेटा लाएं, उसे फ़िल्टर करें और परिणाम सेव करें।',
+  },
+  {
+    label: 'Bengali (বাংলা)',
+    text: 'একটি API থেকে ডেটা এনে ফিল্টার করুন এবং ফলাফল সংরক্ষণ করুন।',
+  },
+];
+
+const EDIT_EXAMPLES = [
+  'Add a filter after the HTTP Request',
+  'Change the manual trigger to a daily schedule',
+  'Add an AI summarization step before saving',
+];
+
+export function AiWorkflowModal({
+  open,
+  onClose,
+  mode,
+  currentGraph,
+  onApply,
+}: {
+  open: boolean;
+  onClose: () => void;
+  mode: 'generate' | 'edit';
+  currentGraph?: WorkflowGraph;
+  onApply: (proposal: AiProposal, promptText: string) => Promise<void> | void;
+}) {
+  const { activeWorkspace, toast } = useApp();
+  const [prompt, setPrompt] = React.useState('');
+  const [model, setModel] = React.useState('gemini-2.5-flash');
+  const [credentialId, setCredentialId] = React.useState('');
+  const [statusInfo, setStatusInfo] = React.useState<AiStatusResponse | null>(null);
+  const [generating, setGenerating] = React.useState(false);
+  const [applying, setApplying] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [proposal, setProposal] = React.useState<AiProposal | null>(null);
+
+  const detectedLang = React.useMemo(() => detectPromptLanguage(prompt), [prompt]);
+
+  React.useEffect(() => {
+    if (!open || !activeWorkspace) return;
+    setError(null);
+    fetch(`/api/backend/workspaces/${activeWorkspace.id}/ai/status`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: AiStatusResponse | null) => {
+        if (d) {
+          setStatusInfo(d);
+          setModel(d.defaultModel || 'gemini-2.5-flash');
+        }
+      })
+      .catch(() => {});
+  }, [open, activeWorkspace]);
+
+  async function handleGenerate(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!activeWorkspace || prompt.trim().length < 3) return;
+    setGenerating(true);
+    setError(null);
+
+    try {
+      const endpoint =
+        mode === 'edit'
+          ? `/api/backend/workspaces/${activeWorkspace.id}/ai/edit`
+          : `/api/backend/workspaces/${activeWorkspace.id}/ai/generate`;
+
+      const payload =
+        mode === 'edit'
+          ? {
+              instruction: prompt.trim(),
+              currentGraph,
+              model,
+              ...(credentialId ? { credentialId } : {}),
+            }
+          : {
+              prompt: prompt.trim(),
+              model,
+              ...(credentialId ? { credentialId } : {}),
+            };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const body = (await res.json()) as {
+        proposal?: AiProposal;
+        error?: { message?: string };
+      };
+
+      if (!res.ok || !body.proposal) {
+        setError(body.error?.message ?? 'AI generation failed.');
+        return;
+      }
+
+      setProposal(body.proposal);
+    } catch {
+      setError('Unable to reach AI generation service.');
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleApproveAndApply() {
+    if (!proposal) return;
+    setApplying(true);
+    try {
+      await onApply(proposal, prompt.trim());
+      setProposal(null);
+      setPrompt('');
+      onClose();
+    } catch {
+      toast('Failed to apply workflow proposal', 'error');
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={mode === 'edit' ? 'Edit Workflow with AI' : 'Generate Workflow with AI'}
+      description={
+        mode === 'edit'
+          ? 'Describe changes in English, Hindi, or Bengali. Review the proposed diff before applying.'
+          : 'Describe your automation in English, Hindi, or Bengali. Generated workflows remain drafts until reviewed.'
+      }
+    >
+      <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1">
+        {statusInfo && !statusInfo.configured && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-300">
+            Gemini API key is not configured. Add a Gemini credential in Credentials or set{' '}
+            <code>GEMINI_API_KEY</code> on the server.
+          </div>
+        )}
+
+        <form onSubmit={handleGenerate} className="space-y-3">
+          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span>Prompt</span>
+            <Badge tone="violet">
+              Language:{' '}
+              {detectedLang === 'hi' ? 'Hindi (हिन्दी)' : detectedLang === 'bn' ? 'Bengali (বাংলা)' : 'English'}
+            </Badge>
+          </div>
+
+          <textarea
+            rows={3}
+            placeholder={
+              mode === 'edit'
+                ? 'e.g., Add a filter after the HTTP Request where completed equals true'
+                : 'e.g., Every morning, fetch internship listings from an API, filter paid roles, and save the results.'
+            }
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            required
+            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2.5 text-xs focus:border-violet-500 focus:outline-none"
+          />
+
+          {/* Example Chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {(mode === 'edit' ? EDIT_EXAMPLES.map((t) => ({ label: t, text: t })) : EXAMPLE_PROMPTS).map(
+              (ex) => (
+                <button
+                  key={ex.label}
+                  type="button"
+                  onClick={() => setPrompt(ex.text)}
+                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-1 text-[10px] text-[var(--text-muted)] hover:border-violet-500/40 hover:text-[var(--text)]"
+                >
+                  {ex.label}
+                </button>
+              ),
+            )}
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <label htmlFor="ai-model-select" className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                Gemini Model
+              </label>
+              <select
+                id="ai-model-select"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
+              >
+                {(statusInfo?.suggestedModels ?? ['gemini-2.5-flash', 'gemini-2.5-pro']).map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {statusInfo && statusInfo.workspaceGeminiCredentials.length > 0 && (
+              <div>
+                <label htmlFor="ai-cred-select" className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  Workspace Credential
+                </label>
+                <select
+                  id="ai-cred-select"
+                  value={credentialId}
+                  onChange={(e) => setCredentialId(e.target.value)}
+                  className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
+                >
+                  <option value="">Default (Server / First Key)</option>
+                  {statusInfo.workspaceGeminiCredentials.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.maskedPreview})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
+              {error}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={generating || prompt.trim().length < 3}>
+              {generating ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating...
+                </>
+              ) : proposal ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" /> Regenerate
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" /> Generate
+                </>
+              )}
+            </Button>
+          </div>
+        </form>
+
+        {/* Proposal Preview */}
+        {proposal && (
+          <div className="space-y-3 border-t border-[var(--border)] pt-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-semibold">{proposal.graph.name}</p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {proposal.graph.nodes.length} nodes • {proposal.graph.edges.length} connections •{' '}
+                  {proposal.meta.model} ({proposal.meta.latencyMs}ms)
+                </p>
+              </div>
+              <Badge tone="emerald">
+                <CheckCircle2 className="h-3 w-3" /> Validated
+              </Badge>
+            </div>
+
+            {proposal.explanation && (
+              <p className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2.5 text-xs leading-relaxed">
+                {proposal.explanation}
+              </p>
+            )}
+
+            {proposal.diff && (
+              <div className="rounded-md border border-violet-500/30 bg-violet-500/5 p-2.5 text-[11px]">
+                <p className="font-medium text-violet-400">Proposed Changes</p>
+                <p className="mt-1 text-[var(--text-muted)]">
+                  +{proposal.diff.addedNodes.length} added, -{proposal.diff.removedNodes.length}{' '}
+                  removed, ~{proposal.diff.modifiedNodes.length} modified
+                </p>
+              </div>
+            )}
+
+            {/* Node list */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">Nodes</p>
+              {proposal.graph.nodes.map((n) => (
+                <div
+                  key={n.id}
+                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)]/60 px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium">{n.label}</span>
+                    <span className="text-[10px] uppercase text-[var(--text-muted)]">{n.type}</span>
+                  </div>
+                  {proposal.nodeExplanations[n.id] && (
+                    <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      {proposal.nodeExplanations[n.id]}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {(proposal.requiredCredentials.length > 0 ||
+              proposal.missingParameters.length > 0 ||
+              proposal.warnings.length > 0) && (
+              <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-300">
+                <p className="flex items-center gap-1 font-medium">
+                  <AlertTriangle className="h-3.5 w-3.5" /> Configuration &amp; Warnings
+                </p>
+                {proposal.requiredCredentials.map((c, idx) => (
+                  <p key={`cred-${idx}`}>
+                    • Credential ({c.provider}) for {c.nodeId}: {c.reason}
+                  </p>
+                ))}
+                {proposal.missingParameters.map((m, idx) => (
+                  <p key={`param-${idx}`}>
+                    • Missing {m.field} on {m.nodeId}: {m.reason}
+                  </p>
+                ))}
+                {proposal.warnings.map((w, idx) => (
+                  <p key={`warn-${idx}`}>• {w}</p>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
+              <span className="text-[10px] text-[var(--text-muted)]">
+                Remains a draft until reviewed &amp; activated.
+              </span>
+              <Button size="sm" disabled={applying} onClick={handleApproveAndApply}>
+                <Wand2 className="h-3.5 w-3.5" />
+                {applying
+                  ? 'Applying...'
+                  : mode === 'edit'
+                    ? 'Apply to Canvas'
+                    : 'Create Draft & Open'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}

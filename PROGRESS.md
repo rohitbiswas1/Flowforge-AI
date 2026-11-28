@@ -26,9 +26,9 @@
 - [x] Initial 12 working node executors, safe expression system, SSRF guard, scheduling & webhooks
 
 ## Phase 5: AI Workflow Generation
-- [ ] Gemini API integration with configurable model selection
-- [ ] Natural language to validated workflow JSON (English, Hindi, Bengali)
-- [ ] Missing credential/parameter prompts & safe review before activation
+- [x] Gemini API integration with configurable model selection & model verification
+- [x] Natural language to validated workflow JSON (English, Hindi, Bengali) + DAG auto-layout
+- [x] Conversational workflow editing, missing credential/parameter prompts & draft approval before activation
 
 ## Phase 6: External Integrations
 - [ ] Modular integration registry (Generic REST API, GitHub, Google Sheets, Gmail, Telegram)

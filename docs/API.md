@@ -68,4 +68,10 @@ All routes require `Authorization: Bearer <token>`.
 - `GET /api/v1/workspaces/:workspaceId/workflows/:workflowId/webhook` — Webhook endpoint metadata (`VIEWER+`).
 - `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/webhook/rotate-secret` — Rotate webhook secret, returning plaintext once (`ADMIN+`).
 - `ALL /api/v1/webhooks/:pathToken` — Public authenticated webhook receiver (Bearer token or HMAC-SHA256 + 5m replay window).
+
+## 7. AI Workflow Generation & Conversational Editing
+- `GET /api/v1/workspaces/:workspaceId/ai/status` — Check Gemini configuration, default/suggested models, and workspace Gemini credentials metadata (`VIEWER+`).
+- `POST /api/v1/workspaces/:workspaceId/ai/generate` — Generate a validated workflow proposal from English, Hindi, or Bengali prompts (`EDITOR+`, rate-limited 20 req/min).
+- `POST /api/v1/workspaces/:workspaceId/ai/edit` — Generate a validated conversational edit proposal and diff against `currentGraph` (`EDITOR+`).
+- `POST /api/v1/workspaces/:workspaceId/ai/approve-draft` — Persist an approved AI proposal as a `DRAFT` workflow without activating or executing it (`EDITOR+`).
 - `GET /api/v1/workspaces/:workspaceId/dashboard` — Real database counts, recent workflows/executions, quick templates, and checklist (`VIEWER+`).

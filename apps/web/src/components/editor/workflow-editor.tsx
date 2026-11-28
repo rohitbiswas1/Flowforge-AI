@@ -32,10 +32,12 @@ import {
   Save,
   Settings2,
   ShieldAlert,
+  Sparkles,
   Square,
   Undo2,
   Upload,
 } from 'lucide-react';
+import { AiWorkflowModal, type AiProposal } from '@/components/ai/ai-workflow-modal';
 import {
   exportWorkflowToPortable,
   getNodeDefinition,
@@ -195,6 +197,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [isRunning, setIsRunning] = React.useState(false);
   const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
   const [writeConfirmOpen, setWriteConfirmOpen] = React.useState(false);
+  const [aiModalOpen, setAiModalOpen] = React.useState(false);
 
   const reactFlowRef = React.useRef(reactFlow);
   reactFlowRef.current = reactFlow;
@@ -1028,6 +1031,16 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             variant="outline"
             size="sm"
             disabled={readOnly}
+            onClick={() => setAiModalOpen(true)}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+            {nodes.length === 0 ? 'Generate with AI' : 'AI Edit'}
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={readOnly}
             onClick={handleToggleActive}
           >
             {workflowStatus === 'ACTIVE' ? 'Deactivate' : 'Activate'}
@@ -1392,6 +1405,27 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           <Button onClick={() => void executeWorkflowRun(true)}>Confirm &amp; Run</Button>
         </div>
       </Dialog>
+
+      <AiWorkflowModal
+        open={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        mode={nodes.length === 0 ? 'generate' : 'edit'}
+        currentGraph={{
+          name: workflowName,
+          description: workflowDesc ?? undefined,
+          privacyMode,
+          nodes: currentGraph.nodes,
+          edges: currentGraph.edges,
+        }}
+        onApply={(proposal: AiProposal) => {
+          setWorkflowName(proposal.graph.name);
+          if (proposal.graph.description !== undefined) {
+            setWorkflowDesc(proposal.graph.description);
+          }
+          applyGraphToCanvas(proposal.graph.nodes, proposal.graph.edges, true);
+          toast('AI workflow proposal applied to canvas (draft)', 'success');
+        }}
+      />
     </div>
   );
 }

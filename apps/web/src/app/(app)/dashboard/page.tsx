@@ -10,8 +10,10 @@ import {
   Circle,
   LayoutTemplate,
   Plus,
+  Sparkles,
   Workflow,
 } from 'lucide-react';
+import { AiWorkflowModal, type AiProposal } from '@/components/ai/ai-workflow-modal';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -58,6 +60,7 @@ export default function DashboardPage() {
   const { activeWorkspace, toast } = useApp();
   const [data, setData] = React.useState<DashboardData | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [aiOpen, setAiOpen] = React.useState(false);
 
   const loadDashboard = React.useCallback(async () => {
     if (!activeWorkspace) return;
@@ -102,11 +105,16 @@ export default function DashboardPage() {
             Workspace summary for {activeWorkspace?.name ?? '...'}
           </p>
         </div>
-        <Link href="/workflows">
-          <Button variant="outline" size="sm">
-            Manage workflows <ArrowRight className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={() => setAiOpen(true)}>
+            <Sparkles className="h-3.5 w-3.5" /> Generate with AI
           </Button>
-        </Link>
+          <Link href="/workflows">
+            <Button variant="outline" size="sm">
+              Manage workflows <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </Link>
+        </div>
       </div>
 
       {/* Metrics */}
@@ -277,6 +285,27 @@ export default function DashboardPage() {
           </div>
         </Card>
       </div>
+
+      <AiWorkflowModal
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        mode="generate"
+        onApply={async (proposal: AiProposal, promptText: string) => {
+          if (!activeWorkspace) return;
+          const res = await fetch(
+            `/api/backend/workspaces/${activeWorkspace.id}/ai/approve-draft`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ graph: proposal.graph, promptSummary: promptText }),
+            },
+          );
+          if (!res.ok) throw new Error('Failed');
+          const body = (await res.json()) as { workflow: { id: string } };
+          toast('AI workflow saved as draft', 'success');
+          router.push(`/workflows/${body.workflow.id}/editor`);
+        }}
+      />
     </div>
   );
 }
