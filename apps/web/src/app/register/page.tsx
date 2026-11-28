@@ -50,18 +50,29 @@ export default function RegisterPage() {
       });
 
       if (!regRes.ok) {
-        const body = (await regRes.json()) as { error?: { message?: string } };
-        setError(body.error?.message ?? 'Registration failed. Please check your details.');
+        let message = 'Registration failed. Please check your details.';
+        try {
+          const body = (await regRes.json()) as { error?: { message?: string } };
+          if (body.error?.message) message = body.error.message;
+        } catch {
+          // non-JSON response
+        }
+        setError(message);
         return;
       }
 
-      const loginRes = await signIn('credentials', {
-        email: email.trim().toLowerCase(),
-        password,
-        redirect: false,
-      });
+      try {
+        const loginRes = await signIn('credentials', {
+          email: email.trim().toLowerCase(),
+          password,
+          redirect: false,
+        });
 
-      if (loginRes?.error) {
+        if (loginRes?.error) {
+          router.push('/login');
+          return;
+        }
+      } catch {
         router.push('/login');
         return;
       }
@@ -69,7 +80,7 @@ export default function RegisterPage() {
       router.push('/dashboard');
       router.refresh();
     } catch {
-      setError('Unable to create account right now. Please try again.');
+      setError('Unable to reach the registration service. Make sure the API server is running.');
     } finally {
       setLoading(false);
     }
