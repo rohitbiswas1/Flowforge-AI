@@ -68,6 +68,12 @@ export function AccountEmailCard() {
   }, [loadStatus]);
 
   React.useEffect(() => {
+    if (modalOpen) {
+      void loadStatus();
+    }
+  }, [modalOpen, loadStatus]);
+
+  React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const reqParam = params.get('email_change_request');
@@ -369,27 +375,36 @@ export function AccountEmailCard() {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-emerald-300">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <p className="font-medium">Ready to switch login email to {pendingNewEmail}</p>
-                  {googleVerifiedEmail && (
-                    <p className="mt-0.5 text-[11px]">
-                      Verified Google account: {googleVerifiedEmail}
-                    </p>
-                  )}
+              {linkGoogle && !googleVerifiedEmail ? (
+                <div className="space-y-2.5 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
+                  <p className="font-medium">
+                    Step 2b: Verify &amp; Link Google Account ({pendingNewEmail})
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Your email code is verified. Complete Google OAuth verification to link{' '}
+                    <strong>{pendingNewEmail}</strong> before confirming.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => void handleStartGoogleLink()}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Verify &amp; Link Google Account
+                  </Button>
                 </div>
-              </div>
-
-              {linkGoogle && !googleVerifiedEmail && status?.googleOAuthConfigured && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  onClick={() => void handleStartGoogleLink()}
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> Link Google Account Before Confirming
-                </Button>
+              ) : (
+                <div className="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-emerald-300">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    <p className="font-medium">Ready to switch login email to {pendingNewEmail}</p>
+                    {googleVerifiedEmail && (
+                      <p className="mt-0.5 text-[11px]">
+                        Verified Google account: {googleVerifiedEmail}
+                      </p>
+                    )}
+                  </div>
+                </div>
               )}
 
               <label className="flex items-center gap-2 rounded-md border border-[var(--border)] p-2.5">
@@ -409,7 +424,7 @@ export function AccountEmailCard() {
                 </Button>
                 <Button
                   type="button"
-                  disabled={!explicitConfirm || busy}
+                  disabled={!explicitConfirm || (linkGoogle && !googleVerifiedEmail) || busy}
                   onClick={() => void handleConfirm()}
                 >
                   {busy ? 'Updating...' : 'Confirm Email Change'}
