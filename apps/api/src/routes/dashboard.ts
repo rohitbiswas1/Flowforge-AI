@@ -25,7 +25,7 @@ export function createDashboardRouter(
         prisma.workflow.count({ where: { workspaceId } }),
         prisma.workflow.count({ where: { workspaceId, status: WorkflowStatus.ACTIVE } }),
         prisma.execution.count({ where: { workspaceId } }),
-        prisma.execution.count({ where: { workspaceId, status: ExecutionStatus.COMPLETED } }),
+        prisma.execution.count({ where: { workspaceId, status: ExecutionStatus.SUCCESS } }),
         prisma.credential.count({ where: { workspaceId } }),
         prisma.workflow.findMany({
           where: { workspaceId },

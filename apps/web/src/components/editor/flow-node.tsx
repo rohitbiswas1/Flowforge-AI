@@ -27,6 +27,9 @@ export interface FlowNodeData extends Record<string, unknown> {
   credentialId?: string;
   hasError?: boolean;
   hasWarning?: boolean;
+  execStatus?: 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'RETRYING' | 'CANCELLED' | 'TIMED_OUT';
+  execDurationMs?: number;
+  execAttempt?: number;
   onOpenContextMenu?: (event: React.MouseEvent, nodeId: string) => void;
 }
 
@@ -131,12 +134,20 @@ export const FlowForgeNode = React.memo(function FlowForgeNode({
           data.onOpenContextMenu(e, id);
         }
       }}
-      className={`min-w-[220px] max-w-[260px] rounded-lg border bg-[var(--surface)] shadow-sm transition-shadow ${
-        selected
-          ? 'border-violet-500 ring-2 ring-violet-500/30'
-          : data.hasError
-            ? 'border-rose-500/70'
-            : style.border
+      className={`min-w-[220px] max-w-[260px] rounded-lg border bg-[var(--surface)] shadow-sm transition-all ${
+        data.execStatus === 'RUNNING' || data.execStatus === 'RETRYING'
+          ? 'border-violet-400 ring-2 ring-violet-500/40'
+          : data.execStatus === 'SUCCESS'
+            ? 'border-emerald-500/70'
+            : data.execStatus === 'FAILED' || data.execStatus === 'TIMED_OUT'
+              ? 'border-rose-500/80'
+              : data.execStatus === 'SKIPPED' || data.execStatus === 'CANCELLED'
+                ? 'border-[var(--border)] opacity-55'
+                : selected
+                  ? 'border-violet-500 ring-2 ring-violet-500/30'
+                  : data.hasError
+                    ? 'border-rose-500/70'
+                    : style.border
       }`}
     >
       {/* Input Handles */}
@@ -176,6 +187,27 @@ export const FlowForgeNode = React.memo(function FlowForgeNode({
         <p className="truncate text-[11px] text-[var(--text-muted)]">
           {getConfigSummary(data.nodeType, data.config)}
         </p>
+        {data.execStatus && (
+          <div className="mt-1.5 flex items-center justify-between text-[10px]">
+            <span
+              className={`font-medium ${
+                data.execStatus === 'SUCCESS'
+                  ? 'text-emerald-400'
+                  : data.execStatus === 'FAILED' || data.execStatus === 'TIMED_OUT'
+                    ? 'text-rose-400'
+                    : data.execStatus === 'RUNNING' || data.execStatus === 'RETRYING'
+                      ? 'text-violet-400'
+                      : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {data.execStatus}
+              {data.execAttempt && data.execAttempt > 1 ? ` (attempt ${data.execAttempt})` : ''}
+            </span>
+            {data.execDurationMs !== undefined && (
+              <span className="text-[var(--text-muted)]">{data.execDurationMs} ms</span>
+            )}
+          </div>
+        )}
         {outputs.length > 1 && (
           <div className="mt-2 flex justify-end gap-2 text-[10px] text-[var(--text-muted)]">
             {outputs.map((out) => (

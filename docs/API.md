@@ -57,5 +57,15 @@ All routes require `Authorization: Bearer <token>`.
 - `DELETE /api/v1/workspaces/:workspaceId/credentials/:credentialId` — Delete credential (`ADMIN+`).
 - `GET /api/v1/workspaces/:workspaceId/integrations` — List 12 catalog integrations with workspace status (`VIEWER+`).
 - `GET /api/v1/workspaces/:workspaceId/executions` — Paginated execution history (`VIEWER+`).
-- `GET /api/v1/workspaces/:workspaceId/executions/:executionId` — Execution details + node executions (`VIEWER+`).
+- `POST /api/v1/workspaces/:workspaceId/executions/workflows/:workflowId/run` — Validate, snapshot immutable version if needed, create `Execution` (`QUEUED`), and enqueue BullMQ job (`EDITOR+`). Supports `idempotencyKey`.
+- `GET /api/v1/workspaces/:workspaceId/executions/:executionId` — Execution details + `nodeExecutions` (`VIEWER+`).
+- `POST /api/v1/workspaces/:workspaceId/executions/:executionId/cancel` — Cancel `QUEUED` or `RUNNING` execution (`EDITOR+`).
+- `POST /api/v1/workspaces/:workspaceId/executions/:executionId/retry` — Retry execution as a new `Execution` (`EDITOR+`).
+- `GET /api/v1/workspaces/:workspaceId/executions/:executionId/stream` — Authenticated SSE stream with `Last-Event-ID` replay & 15s heartbeats (`VIEWER+`).
+- `GET /api/v1/workspaces/:workspaceId/executions/queue/health` — Redis & BullMQ queue health (`VIEWER+`).
+- `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/activate` — Activate workflow, sync BullMQ schedules, and enable webhook endpoint (`EDITOR+`).
+- `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/deactivate` — Deactivate workflow, disable schedules and webhook endpoint (`EDITOR+`).
+- `GET /api/v1/workspaces/:workspaceId/workflows/:workflowId/webhook` — Webhook endpoint metadata (`VIEWER+`).
+- `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/webhook/rotate-secret` — Rotate webhook secret, returning plaintext once (`ADMIN+`).
+- `ALL /api/v1/webhooks/:pathToken` — Public authenticated webhook receiver (Bearer token or HMAC-SHA256 + 5m replay window).
 - `GET /api/v1/workspaces/:workspaceId/dashboard` — Real database counts, recent workflows/executions, quick templates, and checklist (`VIEWER+`).

@@ -21,9 +21,9 @@
 - [x] Typed 12-node registry, O(V+E) graph validation, immutable version snapshots & restore
 
 ## Phase 4: Custom Workflow Execution Engine
-- [ ] Topological sort, cycle detection, dependency resolution, branching
-- [ ] Timeouts, exponential backoff retries, cancellation, SSE live indicators, BullMQ + Redis
-- [ ] Initial 12 nodes (Triggers, Actions, Logic, Outputs)
+- [x] Topological sort, cycle detection, dependency resolution, branching & merge semantics
+- [x] Timeouts, exponential backoff retries, cancellation, SSE live indicators, BullMQ + Redis
+- [x] Initial 12 working node executors, safe expression system, SSRF guard, scheduling & webhooks
 
 ## Phase 5: AI Workflow Generation
 - [ ] Gemini API integration with configurable model selection

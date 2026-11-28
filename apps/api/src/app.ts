@@ -14,6 +14,7 @@ import { createCredentialsRouter } from './routes/credentials.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
 import { createExecutionsRouter } from './routes/executions.js';
 import { createDashboardRouter } from './routes/dashboard.js';
+import { createWebhooksRouter } from './routes/webhooks.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -61,9 +62,10 @@ export function createApp(env: AppEnv): Express {
   app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/credentials', createCredentialsRouter(env.ENCRYPTION_KEY, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/integrations', createIntegrationsRouter(requireAuth));
-  app.use('/api/v1/workspaces/:workspaceId/executions', createExecutionsRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/executions', createExecutionsRouter(env.ENCRYPTION_KEY, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/dashboard', createDashboardRouter(requireAuth));
   app.use('/api/v1/templates', createTemplatesRouter(requireAuth));
+  app.use('/api/v1/webhooks', createWebhooksRouter());
 
   app.use(errorHandler);
 

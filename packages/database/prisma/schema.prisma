@@ -29,12 +29,23 @@ enum NodeCategory {
 }
 
 enum ExecutionStatus {
-  PENDING
+  QUEUED
   RUNNING
-  COMPLETED
+  SUCCESS
   FAILED
   CANCELLED
+  TIMED_OUT
+}
+
+enum NodeExecutionStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
   SKIPPED
+  RETRYING
+  CANCELLED
+  TIMED_OUT
 }
 
 enum IntegrationStatus {
@@ -163,6 +174,7 @@ model Workflow {
   versions   WorkflowVersion[]
   executions Execution[]
   schedules  Schedule[]
+  webhooks   WebhookEndpoint[]
 
   @@index([workspaceId, status])
   @@index([workspaceId, updatedAt])
@@ -222,18 +234,22 @@ model WorkflowConnection {
 }
 
 model Execution {
-  id                String          @id @default(uuid()) @db.Uuid
-  workspaceId       String          @db.Uuid
-  workflowId        String          @db.Uuid
-  workflowVersionId String          @db.Uuid
-  triggeredById     String?         @db.Uuid
-  status            ExecutionStatus @default(PENDING)
-  triggerType       String          @default("manual")
-  startedAt         DateTime        @default(now())
-  finishedAt        DateTime?
-  durationMs        Int?
-  errorMessage      String?         @db.Text
-  metadata          Json?
+  id                 String          @id @default(uuid()) @db.Uuid
+  workspaceId        String          @db.Uuid
+  workflowId         String          @db.Uuid
+  workflowVersionId  String          @db.Uuid
+  triggeredById      String?         @db.Uuid
+  status             ExecutionStatus @default(QUEUED)
+  triggerType        String          @default("manual")
+  idempotencyKey     String?
+  cancellationReason String?
+  outboxEnqueuedAt   DateTime?
+  startedAt          DateTime        @default(now())
+  finishedAt         DateTime?
+  durationMs         Int?
+  errorMessage       String?         @db.Text
+  resultJson         Json?
+  metadata           Json?
 
   workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   workflow        Workflow        @relation(fields: [workflowId], references: [id], onDelete: Cascade)
@@ -241,27 +257,30 @@ model Execution {
   triggeredBy     User?           @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
   nodeExecutions  NodeExecution[]
 
+  @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, startedAt])
   @@index([workflowId, startedAt])
   @@index([workspaceId, status])
 }
 
 model NodeExecution {
-  id          String          @id @default(uuid()) @db.Uuid
-  executionId String          @db.Uuid
+  id          String              @id @default(uuid()) @db.Uuid
+  executionId String              @db.Uuid
   nodeKey     String
   nodeType    String
-  status      ExecutionStatus @default(PENDING)
-  startedAt   DateTime        @default(now())
+  status      NodeExecutionStatus @default(PENDING)
+  startedAt   DateTime            @default(now())
   finishedAt  DateTime?
   durationMs  Int?
   inputJson   Json?
   outputJson  Json?
   errorJson   Json?
-  attempt     Int             @default(1)
+  logsJson    Json?
+  attempt     Int                 @default(1)
 
   execution Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
 
+  @@unique([executionId, nodeKey])
   @@index([executionId])
 }
 
@@ -324,6 +343,25 @@ model Schedule {
 
   @@index([workspaceId, enabled])
   @@index([workflowId])
+}
+
+model WebhookEndpoint {
+  id            String   @id @default(uuid()) @db.Uuid
+  workspaceId   String   @db.Uuid
+  workflowId    String   @db.Uuid
+  pathToken     String   @unique
+  method        String   @default("POST")
+  authType      String   @default("bearer_token")
+  secretHash    String
+  enabled       Boolean  @default(false)
+  lastCalledAt  DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId])
+  @@index([workspaceId])
 }
 
 model Template {

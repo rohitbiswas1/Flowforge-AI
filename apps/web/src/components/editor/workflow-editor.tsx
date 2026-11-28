@@ -32,6 +32,7 @@ import {
   Save,
   Settings2,
   ShieldAlert,
+  Square,
   Undo2,
   Upload,
 } from 'lucide-react';
@@ -189,6 +190,11 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [importText, setImportText] = React.useState('');
   const [importErrors, setImportErrors] = React.useState<string[]>([]);
   const [contextMenu, setContextMenu] = React.useState<{ x: number; y: number; nodeId: string } | null>(null);
+
+  const [activeExecutionId, setActiveExecutionId] = React.useState<string | null>(null);
+  const [isRunning, setIsRunning] = React.useState(false);
+  const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
+  const [writeConfirmOpen, setWriteConfirmOpen] = React.useState(false);
 
   const reactFlowRef = React.useRef(reactFlow);
   reactFlowRef.current = reactFlow;
@@ -728,6 +734,188 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     toast('Version restored as active draft', 'success');
   }
 
+  // Subscribe to SSE when an execution is active
+  React.useEffect(() => {
+    if (!activeWorkspaceId || !activeExecutionId) return;
+
+    const es = new EventSource(
+      `/api/backend/workspaces/${activeWorkspaceId}/executions/${activeExecutionId}/stream`,
+    );
+
+    const handleNodeEvent = (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data) as {
+          nodeKey?: string;
+          status?: FlowCanvasNode['data']['execStatus'];
+          durationMs?: number;
+          attempt?: number;
+          message?: string;
+          type?: string;
+        };
+        if (!data.nodeKey) return;
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === data.nodeKey
+              ? {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    execStatus: data.status,
+                    execDurationMs: data.durationMs,
+                    execAttempt: data.attempt,
+                  },
+                }
+              : n,
+          ),
+        );
+        setEdges((prev) =>
+          prev.map((ed) => ({
+            ...ed,
+            animated: data.status === 'RUNNING' && ed.target === data.nodeKey,
+          })),
+        );
+        setExecLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            text: `[${data.type ?? 'node'}] ${data.nodeKey}: ${data.status}${data.message ? ` — ${data.message}` : ''}`,
+          },
+        ]);
+      } catch {
+        // ignore parse error
+      }
+    };
+
+    const handleEnd = (ev: MessageEvent) => {
+      setIsRunning(false);
+      setEdges((prev) => prev.map((ed) => ({ ...ed, animated: false })));
+      try {
+        const data = JSON.parse(ev.data) as { status?: string; message?: string };
+        setExecLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `${Date.now()}-end`,
+            text: `[execution] finished with ${data.status ?? 'UNKNOWN'}${data.message ? ` — ${data.message}` : ''}`,
+          },
+        ]);
+        toast(
+          data.status === 'SUCCESS'
+            ? 'Workflow execution completed'
+            : `Execution ended: ${data.status ?? 'FAILED'}`,
+          data.status === 'SUCCESS' ? 'success' : 'error',
+        );
+      } catch {
+        // ignore
+      }
+      es.close();
+    };
+
+    es.addEventListener('node.started', handleNodeEvent);
+    es.addEventListener('node.retrying', handleNodeEvent);
+    es.addEventListener('node.completed', handleNodeEvent);
+    es.addEventListener('node.failed', handleNodeEvent);
+    es.addEventListener('node.skipped', handleNodeEvent);
+    es.addEventListener('execution.completed', handleEnd);
+    es.addEventListener('execution.failed', handleEnd);
+    es.addEventListener('execution.cancelled', handleEnd);
+    es.addEventListener('execution.timed_out', handleEnd);
+
+    return () => {
+      es.close();
+    };
+  }, [activeExecutionId, activeWorkspaceId, setEdges, setNodes, toast]);
+
+  async function executeWorkflowRun(skipConfirm = false) {
+    if (!activeWorkspaceId || readOnly) return;
+    if (!validation.valid) {
+      setBottomOpen(true);
+      toast('Fix workflow validation errors before running.', 'error');
+      return;
+    }
+
+    const missingCredNode = currentGraph.nodes.find(
+      (n) => n.type === 'ai_text_processor' && !n.credentialId,
+    );
+    if (missingCredNode) {
+      toast(`"${missingCredNode.label}" requires a Gemini credential.`, 'error');
+      return;
+    }
+
+    const hasExternalWrite = currentGraph.nodes.some(
+      (n) =>
+        n.type === 'http_request' &&
+        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(n.config?.method ?? 'GET').toUpperCase()),
+    );
+    if (hasExternalWrite && !skipConfirm) {
+      setWriteConfirmOpen(true);
+      return;
+    }
+
+    setWriteConfirmOpen(false);
+    // Persist latest draft first if unsaved
+    if (saveState === 'unsaved') {
+      await persistDraft();
+    }
+
+    // Reset node execution badges
+    setNodes((prev) =>
+      prev.map((n) => ({
+        ...n,
+        data: { ...n.data, execStatus: 'PENDING', execDurationMs: undefined, execAttempt: undefined },
+      })),
+    );
+    setExecLogs([{ id: 'start', text: '[execution] queuing workflow run...' }]);
+    setBottomOpen(true);
+    setIsRunning(true);
+
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspaceId}/executions/workflows/${workflowId}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+
+    if (!res.ok) {
+      setIsRunning(false);
+      const err = (await res.json()) as { error?: { message?: string } };
+      toast(err.error?.message ?? 'Failed to start execution', 'error');
+      return;
+    }
+
+    const body = (await res.json()) as { execution: { id: string } };
+    setActiveExecutionId(body.execution.id);
+  }
+
+  async function handleCancelExecution() {
+    if (!activeWorkspaceId || !activeExecutionId) return;
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspaceId}/executions/${activeExecutionId}/cancel`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (res.ok) {
+      toast('Cancellation requested', 'default');
+    }
+  }
+
+  async function handleToggleActive() {
+    if (!activeWorkspaceId || readOnly) return;
+    const action = workflowStatus === 'ACTIVE' ? 'deactivate' : 'activate';
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}/${action}`,
+      { method: 'POST' },
+    );
+    if (!res.ok) {
+      const err = (await res.json()) as { error?: { message?: string } };
+      toast(err.error?.message ?? `Failed to ${action} workflow`, 'error');
+      return;
+    }
+    const body = (await res.json()) as { workflow: { status: string } };
+    setWorkflowStatus(body.workflow.status);
+    toast(`Workflow ${action}d`, 'success');
+  }
+
   if (loading) {
     return (
       <div className="flex h-[calc(100vh-3.5rem)] items-center justify-center text-xs text-[var(--text-muted)]">
@@ -837,13 +1025,27 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           </Button>
 
           <Button
+            variant="outline"
             size="sm"
-            disabled
-            title="Workflow execution engine arrives in Phase 4"
-            className="opacity-50"
+            disabled={readOnly}
+            onClick={handleToggleActive}
           >
-            <Play className="h-3.5 w-3.5" /> Run (Phase 4)
+            {workflowStatus === 'ACTIVE' ? 'Deactivate' : 'Activate'}
           </Button>
+
+          {isRunning ? (
+            <Button variant="danger" size="sm" onClick={handleCancelExecution}>
+              <Square className="h-3.5 w-3.5" /> Cancel
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              disabled={readOnly || nodes.length === 0}
+              onClick={() => void executeWorkflowRun(false)}
+            >
+              <Play className="h-3.5 w-3.5" /> Run Workflow
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1013,13 +1215,30 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               )}
             </div>
             <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Execution Logs (Reserved for Phase 4)
-              </p>
-              <p className="text-xs text-[var(--text-muted)]">
-                Live node execution logs and input/output inspection will stream here once the DAG
-                execution engine is enabled in Phase 4.
-              </p>
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Execution Logs
+                </p>
+                {activeExecutionId && (
+                  <Link
+                    href={`/executions/${activeExecutionId}`}
+                    className="text-[11px] text-violet-400 hover:underline"
+                  >
+                    Inspect execution details →
+                  </Link>
+                )}
+              </div>
+              {execLogs.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Click Run Workflow to stream live node execution logs here.
+                </p>
+              ) : (
+                <div className="space-y-1 font-mono text-[11px]">
+                  {execLogs.map((l) => (
+                    <p key={l.id}>{l.text}</p>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1157,6 +1376,20 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               className="h-4 w-4 accent-violet-600"
             />
           </label>
+        </div>
+      </Dialog>
+      {/* Confirm External Write Action */}
+      <Dialog
+        open={writeConfirmOpen}
+        onClose={() => setWriteConfirmOpen(false)}
+        title="Confirm External Write Action"
+        description="This workflow contains HTTP POST/PUT/PATCH/DELETE requests that may modify external resources."
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setWriteConfirmOpen(false)}>
+            Cancel
+          </Button>
+          <Button onClick={() => void executeWorkflowRun(true)}>Confirm &amp; Run</Button>
         </div>
       </Dialog>
     </div>

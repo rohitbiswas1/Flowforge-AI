@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { NodeCategory, prisma, WorkflowStatus, WorkspaceRole, type Prisma } from '@flowforge/database';
 import {
@@ -6,10 +7,14 @@ import {
   SaveDraftSchema,
   UpdateWorkflowSchema,
   validateWorkflowGraph,
+  type WorkflowEdge,
+  type WorkflowNode,
 } from '@flowforge/shared';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
+import { syncWorkflowSchedules } from '../queue/scheduler.js';
 import { recordAuditLog } from '../services/audit.js';
+import { hashWebhookSecret } from './webhooks.js';
 
 function mapNodeCategory(cat: string): NodeCategory {
   const upper = cat.toUpperCase();
@@ -599,6 +604,211 @@ export function createWorkflowsRouter(
         });
 
         res.json({ workflow, restoredVersion: version });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Activate workflow (enables schedules & webhooks)
+  router.post(
+    '/:workflowId/activate',
+    requireWorkspaceRole(WorkspaceRole.EDITOR),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const workflow = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+          include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+        });
+        if (!workflow) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const graph = (workflow.draftGraphJson ?? workflow.versions[0]?.graphJson) as {
+          nodes?: WorkflowNode[];
+          edges?: WorkflowEdge[];
+        } | null;
+        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+        const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+        const validation = validateWorkflowGraph(nodes, edges);
+
+        if (!validation.executionReady) {
+          throw new ApiError(
+            400,
+            'WORKFLOW_NOT_READY',
+            'Workflow must have at least one Trigger and zero validation errors before activation.',
+            { issues: validation.issues },
+          );
+        }
+
+        const updated = await prisma.workflow.update({
+          where: { id: workflow.id },
+          data: { status: WorkflowStatus.ACTIVE },
+        });
+
+        await syncWorkflowSchedules(workflow.id, workspaceId, nodes, true);
+
+        const webhookNode = nodes.find((n) => n.type === 'webhook_trigger');
+        if (webhookNode) {
+          const cfg = (webhookNode.config ?? {}) as Record<string, unknown>;
+          const existingHook = await prisma.webhookEndpoint.findUnique({
+            where: { workflowId: workflow.id },
+          });
+          if (existingHook) {
+            await prisma.webhookEndpoint.update({
+              where: { id: existingHook.id },
+              data: {
+                enabled: true,
+                method: String(cfg.method ?? 'POST'),
+                authType: String(cfg.authType ?? 'bearer_token'),
+              },
+            });
+          } else {
+            const rawSecret = crypto.randomBytes(24).toString('hex');
+            await prisma.webhookEndpoint.create({
+              data: {
+                workspaceId,
+                workflowId: workflow.id,
+                pathToken: crypto.randomBytes(12).toString('hex'),
+                method: String(cfg.method ?? 'POST'),
+                authType: String(cfg.authType ?? 'bearer_token'),
+                secretHash: hashWebhookSecret(rawSecret),
+                enabled: true,
+              },
+            });
+          }
+        }
+
+        await recordAuditLog({
+          workspaceId,
+          userId: req.authUser!.id,
+          action: 'workflow.activate',
+          resourceType: 'workflow',
+          resourceId: workflow.id,
+          ipAddress: req.ip,
+        });
+
+        res.json({ workflow: updated });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Deactivate workflow
+  router.post(
+    '/:workflowId/deactivate',
+    requireWorkspaceRole(WorkspaceRole.EDITOR),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const workflow = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+        });
+        if (!workflow) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const updated = await prisma.workflow.update({
+          where: { id: workflow.id },
+          data: { status: WorkflowStatus.INACTIVE },
+        });
+
+        await syncWorkflowSchedules(workflow.id, workspaceId, [], false);
+        await prisma.webhookEndpoint.updateMany({
+          where: { workflowId: workflow.id },
+          data: { enabled: false },
+        });
+
+        await recordAuditLog({
+          workspaceId,
+          userId: req.authUser!.id,
+          action: 'workflow.deactivate',
+          resourceType: 'workflow',
+          resourceId: workflow.id,
+          ipAddress: req.ip,
+        });
+
+        res.json({ workflow: updated });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Get webhook config (metadata only, never secretHash)
+  router.get(
+    '/:workflowId/webhook',
+    requireWorkspaceRole(WorkspaceRole.VIEWER),
+    async (req, res, next) => {
+      try {
+        const endpoint = await prisma.webhookEndpoint.findFirst({
+          where: {
+            workflowId: req.params.workflowId as string,
+            workspaceId: req.workspace!.workspaceId,
+          },
+          select: {
+            id: true,
+            pathToken: true,
+            method: true,
+            authType: true,
+            enabled: true,
+            lastCalledAt: true,
+            createdAt: true,
+          },
+        });
+        res.json({ webhook: endpoint });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Rotate webhook secret (returns plaintext secret ONCE)
+  router.post(
+    '/:workflowId/webhook/rotate-secret',
+    requireWorkspaceRole(WorkspaceRole.ADMIN),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const workflow = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+        });
+        if (!workflow) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const rawSecret = `ff_wh_${crypto.randomBytes(24).toString('hex')}`;
+        const secretHash = hashWebhookSecret(rawSecret);
+
+        const existing = await prisma.webhookEndpoint.findUnique({ where: { workflowId } });
+        const endpoint = existing
+          ? await prisma.webhookEndpoint.update({
+              where: { id: existing.id },
+              data: { secretHash },
+              select: { id: true, pathToken: true, method: true, authType: true, enabled: true },
+            })
+          : await prisma.webhookEndpoint.create({
+              data: {
+                workspaceId,
+                workflowId,
+                pathToken: crypto.randomBytes(12).toString('hex'),
+                method: 'POST',
+                authType: 'bearer_token',
+                secretHash,
+                enabled: false,
+              },
+              select: { id: true, pathToken: true, method: true, authType: true, enabled: true },
+            });
+
+        res.json({ webhook: endpoint, secret: rawSecret });
       } catch (err) {
         next(err);
       }

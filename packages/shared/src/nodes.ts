@@ -155,7 +155,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         helperText: 'Optional JSON payload used when testing.',
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -185,7 +185,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         required: true,
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -230,7 +230,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         helperText: 'Webhook endpoint activation is unavailable until Phase 4.',
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -271,7 +271,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       { name: 'timeoutMs', label: 'Timeout (ms)', type: 'number', min: 500, max: 60000 },
       { name: 'retries', label: 'Max Retries', type: 'number', min: 0, max: 5 },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
     requiresCredential: false,
     credentialProvider: 'http_api',
@@ -297,7 +297,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       { name: 'selectFields', label: 'Select Fields (comma-separated)', type: 'text', placeholder: 'id, title, url' },
       { name: 'defaultsJson', label: 'Default Values (JSON)', type: 'json' },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -324,7 +324,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -355,7 +355,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       { name: 'temperature', label: 'Temperature (0–2)', type: 'number', min: 0, max: 2 },
       { name: 'maxOutputTokens', label: 'Max Output Tokens', type: 'number', min: 16, max: 8192 },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
     requiresCredential: true,
     credentialProvider: 'gemini',
@@ -390,7 +390,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       { name: 'rightOperand', label: 'Right Operand', type: 'text' },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -436,7 +436,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       { name: 'additionalConditionsJson', label: 'Additional Conditions (JSON)', type: 'json' },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -462,7 +462,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -488,7 +488,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
   {
@@ -515,7 +515,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
     ],
-    executionAvailable: false,
+    executionAvailable: true,
     schemaVersion: 1,
   },
 ];

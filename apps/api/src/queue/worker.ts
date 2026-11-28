@@ -1,0 +1,198 @@
+import { Worker, type Job } from 'bullmq';
+import type { Redis } from 'ioredis';
+import {
+  decryptSecret,
+  ExecutionStatus,
+  NodeExecutionStatus,
+  prisma,
+} from '@flowforge/database';
+import type { WorkflowEdge, WorkflowNode } from '@flowforge/shared';
+import { executeWorkflowDag } from '../engine/dag-runner.js';
+import { executionEventBus } from './events.js';
+import {
+  CANCEL_CHANNEL,
+  EXECUTION_QUEUE_NAME,
+  reconcileExecutions,
+  type ExecutionJobData,
+} from './execution-queue.js';
+import { createRedisConnection } from './redis.js';
+
+let activeWorker: Worker<ExecutionJobData> | null = null;
+let workerConn: Redis | null = null;
+let cancelSub: Redis | null = null;
+let reconcileTimer: NodeJS.Timeout | null = null;
+
+const runningControllers = new Map<string, AbortController>();
+
+export async function processExecutionById(
+  executionId: string,
+  encryptionKey: string,
+): Promise<void> {
+  const execution = await prisma.execution.findUnique({
+    where: { id: executionId },
+    include: {
+      workflowVersion: true,
+    },
+  });
+
+  if (!execution) return;
+  if (execution.status !== ExecutionStatus.QUEUED) {
+    // Already cancelled, running, or completed (idempotent guard)
+    return;
+  }
+
+  const controller = new AbortController();
+  runningControllers.set(executionId, controller);
+
+  await prisma.execution.update({
+    where: { id: executionId },
+    data: { status: ExecutionStatus.RUNNING, startedAt: new Date() },
+  });
+
+  const graph = (execution.workflowVersion.graphJson ?? { nodes: [], edges: [] }) as {
+    nodes: WorkflowNode[];
+    edges: WorkflowEdge[];
+  };
+  const initialInput =
+    execution.metadata && typeof execution.metadata === 'object'
+      ? (execution.metadata as Record<string, unknown>).input
+      : undefined;
+
+  try {
+    const result = await executeWorkflowDag({
+      executionId: execution.id,
+      workflowId: execution.workflowId,
+      workspaceId: execution.workspaceId,
+      triggerType: execution.triggerType,
+      nodes: graph.nodes ?? [],
+      edges: graph.edges ?? [],
+      initialInput,
+      signal: controller.signal,
+      getCredential: async (credentialId) => {
+        const cred = await prisma.credential.findFirst({
+          where: { id: credentialId, workspaceId: execution.workspaceId },
+        });
+        if (!cred) {
+          throw new Error('Referenced credential not found in this workspace.');
+        }
+        return decryptSecret(
+          {
+            encryptedData: cred.encryptedData,
+            iv: cred.iv,
+            authTag: cred.authTag,
+          },
+          encryptionKey,
+        );
+      },
+      onEvent: async (event) => {
+        await executionEventBus.publish(event);
+      },
+      onNodePersist: async (record) => {
+        await prisma.nodeExecution.upsert({
+          where: {
+            executionId_nodeKey: {
+              executionId: execution.id,
+              nodeKey: record.nodeKey,
+            },
+          },
+          update: {
+            status: record.status as NodeExecutionStatus,
+            attempt: record.attempt,
+            finishedAt: record.finishedAt ?? null,
+            durationMs: record.durationMs ?? null,
+            inputJson: (record.inputJson ?? undefined) as object | undefined,
+            outputJson: (record.outputJson ?? undefined) as object | undefined,
+            errorJson: (record.errorJson ?? undefined) as object | undefined,
+            logsJson: (record.logsJson ?? undefined) as object | undefined,
+          },
+          create: {
+            executionId: execution.id,
+            nodeKey: record.nodeKey,
+            nodeType: record.nodeType,
+            status: record.status as NodeExecutionStatus,
+            attempt: record.attempt,
+            startedAt: record.startedAt,
+            finishedAt: record.finishedAt ?? null,
+            durationMs: record.durationMs ?? null,
+            inputJson: (record.inputJson ?? undefined) as object | undefined,
+            outputJson: (record.outputJson ?? undefined) as object | undefined,
+            errorJson: (record.errorJson ?? undefined) as object | undefined,
+            logsJson: (record.logsJson ?? undefined) as object | undefined,
+          },
+        });
+      },
+    });
+
+    await prisma.execution.update({
+      where: { id: execution.id },
+      data: {
+        status: result.status as ExecutionStatus,
+        finishedAt: new Date(result.finishedAt),
+        durationMs: result.durationMs,
+        errorMessage: result.errorMessage ?? null,
+        resultJson: result.results as object,
+      },
+    });
+  } finally {
+    runningControllers.delete(executionId);
+  }
+}
+
+export function startExecutionWorker(encryptionKey: string): Worker<ExecutionJobData> {
+  if (activeWorker) {
+    return activeWorker;
+  }
+
+  workerConn = createRedisConnection('bullmq-worker');
+  cancelSub = createRedisConnection('cancel-sub');
+
+  cancelSub.on('message', (channel, message) => {
+    if (channel === CANCEL_CHANNEL) {
+      runningControllers.get(message)?.abort(new Error('CANCELLED'));
+    }
+  });
+  cancelSub.subscribe(CANCEL_CHANNEL).catch(() => {});
+
+  const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY) || 2);
+
+  activeWorker = new Worker<ExecutionJobData>(
+    EXECUTION_QUEUE_NAME,
+    async (job: Job<ExecutionJobData>) => {
+      await processExecutionById(job.data.executionId, encryptionKey);
+    },
+    {
+      connection: workerConn,
+      concurrency,
+      stalledInterval: 30000,
+    },
+  );
+
+  activeWorker.on('failed', (job, err) => {
+    console.error(`[flowforge-worker] job ${job?.id} failed:`, err.message);
+  });
+
+  // Initial reconciliation + 60s periodic outbox check
+  reconcileExecutions().catch(() => {});
+  reconcileTimer = setInterval(() => {
+    reconcileExecutions().catch(() => {});
+  }, 60000);
+
+  console.log(`[flowforge-worker] started (concurrency=${concurrency})`);
+  return activeWorker;
+}
+
+export async function stopExecutionWorker(): Promise<void> {
+  if (reconcileTimer) {
+    clearInterval(reconcileTimer);
+    reconcileTimer = null;
+  }
+  for (const ctrl of runningControllers.values()) {
+    ctrl.abort(new Error('WORKER_SHUTDOWN'));
+  }
+  await activeWorker?.close();
+  cancelSub?.disconnect();
+  workerConn?.disconnect();
+  activeWorker = null;
+  cancelSub = null;
+  workerConn = null;
+}

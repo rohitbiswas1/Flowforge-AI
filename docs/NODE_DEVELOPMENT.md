@@ -23,7 +23,7 @@ Every node implements `NodeDefinition`:
 1. Define a Zod config schema in `packages/shared/src/nodes.ts`.
 2. Add the `NodeDefinition` entry to `NODE_DEFINITIONS`.
 3. Add unit tests in `packages/shared/src/phase3.test.ts` verifying `validateNodeConfig(type, def.defaultConfig)`.
-4. (Phase 4) Register the corresponding runtime executor in `apps/api/src/engine/nodes/`.
+4. Register the corresponding runtime executor in `apps/api/src/engine/executors.ts` (`EXECUTOR_REGISTRY`) and set `executionAvailable: true` in `NODE_DEFINITIONS`.
 
 ## 3. Initial 12 Core Nodes
 

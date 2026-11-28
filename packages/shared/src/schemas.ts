@@ -4,14 +4,26 @@ export const NodeCategorySchema = z.enum(['trigger', 'action', 'logic', 'output'
 export type NodeCategory = z.infer<typeof NodeCategorySchema>;
 
 export const ExecutionStatusSchema = z.enum([
-  'pending',
-  'running',
-  'completed',
-  'failed',
-  'cancelled',
-  'skipped',
+  'QUEUED',
+  'RUNNING',
+  'SUCCESS',
+  'FAILED',
+  'CANCELLED',
+  'TIMED_OUT',
 ]);
 export type ExecutionStatus = z.infer<typeof ExecutionStatusSchema>;
+
+export const NodeExecutionStatusSchema = z.enum([
+  'PENDING',
+  'RUNNING',
+  'SUCCESS',
+  'FAILED',
+  'SKIPPED',
+  'RETRYING',
+  'CANCELLED',
+  'TIMED_OUT',
+]);
+export type NodeExecutionStatus = z.infer<typeof NodeExecutionStatusSchema>;
 
 export const WorkflowNodeSchema = z.object({
   id: z.string().min(1),

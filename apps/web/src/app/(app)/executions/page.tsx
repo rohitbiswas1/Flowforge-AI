@@ -1,50 +1,109 @@
 'use client';
 
 import * as React from 'react';
-import { Activity, Search } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Activity, ExternalLink, RotateCcw, Search, Square } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
 
 interface ExecutionRecord {
   id: string;
-  status: string;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT';
   triggerType: string;
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
   errorMessage: string | null;
   workflow: { id: string; name: string };
+  _count?: { nodeExecutions: number };
+}
+
+function statusTone(status: ExecutionRecord['status']) {
+  switch (status) {
+    case 'SUCCESS':
+      return 'emerald' as const;
+    case 'FAILED':
+    case 'TIMED_OUT':
+      return 'rose' as const;
+    case 'RUNNING':
+    case 'QUEUED':
+      return 'violet' as const;
+    default:
+      return 'neutral' as const;
+  }
 }
 
 export default function ExecutionsPage() {
-  const { activeWorkspace } = useApp();
+  const router = useRouter();
+  const { activeWorkspace, toast } = useApp();
   const [executions, setExecutions] = React.useState<ExecutionRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const [status, setStatus] = React.useState('ALL');
 
-  React.useEffect(() => {
+  const loadExecutions = React.useCallback(async () => {
     if (!activeWorkspace) return;
     setLoading(true);
-    const params = new URLSearchParams();
-    if (search.trim()) params.set('search', search.trim());
-    if (status !== 'ALL') params.set('status', status);
+    try {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set('search', search.trim());
+      if (status !== 'ALL') params.set('status', status);
 
-    fetch(`/api/backend/workspaces/${activeWorkspace.id}/executions?${params.toString()}`, {
-      cache: 'no-store',
-    })
-      .then((r) => (r.ok ? r.json() : { executions: [] }))
-      .then((d: { executions: ExecutionRecord[] }) => setExecutions(d.executions))
-      .finally(() => setLoading(false));
+      const res = await fetch(
+        `/api/backend/workspaces/${activeWorkspace.id}/executions?${params.toString()}`,
+        { cache: 'no-store' },
+      );
+      if (res.ok) {
+        const body = (await res.json()) as { executions: ExecutionRecord[] };
+        setExecutions(body.executions);
+      }
+    } finally {
+      setLoading(false);
+    }
   }, [activeWorkspace, search, status]);
+
+  React.useEffect(() => {
+    void loadExecutions();
+  }, [loadExecutions]);
+
+  async function handleCancel(id: string) {
+    if (!activeWorkspace) return;
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/executions/${id}/cancel`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (res.ok) {
+      toast('Execution cancelled', 'success');
+      await loadExecutions();
+    } else {
+      toast('Failed to cancel execution', 'error');
+    }
+  }
+
+  async function handleRetry(id: string) {
+    if (!activeWorkspace) return;
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/executions/${id}/retry`,
+      { method: 'POST' },
+    );
+    if (res.ok) {
+      const body = (await res.json()) as { execution: { id: string } };
+      toast('Retry execution queued', 'success');
+      router.push(`/executions/${body.execution.id}`);
+    } else {
+      toast('Failed to retry execution', 'error');
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Execution History</h1>
         <p className="text-xs text-[var(--text-muted)]">
-          Real persisted execution logs. Workflow execution engine arrives in Phase 4.
+          Inspect workflow runs, node-by-node outputs, retries, and live execution status.
         </p>
       </div>
 
@@ -65,11 +124,12 @@ export default function ExecutionsPage() {
           className="h-9 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
         >
           <option value="ALL">All statuses</option>
-          <option value="PENDING">Pending</option>
+          <option value="QUEUED">Queued</option>
           <option value="RUNNING">Running</option>
-          <option value="COMPLETED">Completed</option>
+          <option value="SUCCESS">Success</option>
           <option value="FAILED">Failed</option>
           <option value="CANCELLED">Cancelled</option>
+          <option value="TIMED_OUT">Timed Out</option>
         </select>
       </div>
 
@@ -79,7 +139,7 @@ export default function ExecutionsPage() {
         <EmptyState
           icon={<Activity className="h-4 w-4" />}
           title="No executions yet"
-          description="No workflow runs have been recorded in this workspace yet. Live execution runs will be enabled in Phase 4."
+          description="Run any workflow from the visual editor to inspect live execution telemetry."
         />
       ) : (
         <Card className="overflow-hidden">
@@ -89,23 +149,61 @@ export default function ExecutionsPage() {
                 <th className="px-4 py-2.5 font-medium">Workflow</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
                 <th className="px-4 py-2.5 font-medium">Trigger</th>
+                <th className="px-4 py-2.5 font-medium">Nodes</th>
                 <th className="px-4 py-2.5 font-medium">Started</th>
                 <th className="px-4 py-2.5 font-medium">Duration</th>
+                <th className="px-4 py-2.5 text-right font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {executions.map((ex) => (
-                <tr key={ex.id}>
-                  <td className="px-4 py-3 font-medium">{ex.workflow.name}</td>
+                <tr key={ex.id} className="hover:bg-[var(--surface-elevated)]/40">
+                  <td className="px-4 py-3 font-medium">
+                    <Link href={`/executions/${ex.id}`} className="hover:text-violet-400">
+                      {ex.workflow.name}
+                    </Link>
+                  </td>
                   <td className="px-4 py-3">
-                    <Badge>{ex.status}</Badge>
+                    <Badge tone={statusTone(ex.status)}>{ex.status}</Badge>
                   </td>
                   <td className="px-4 py-3 text-[var(--text-muted)]">{ex.triggerType}</td>
+                  <td className="px-4 py-3 text-[var(--text-muted)]">
+                    {ex._count?.nodeExecutions ?? 0}
+                  </td>
                   <td className="px-4 py-3 text-[var(--text-muted)]">
                     {new Date(ex.startedAt).toLocaleString()}
                   </td>
                   <td className="px-4 py-3 text-[var(--text-muted)]">
                     {ex.durationMs !== null ? `${ex.durationMs} ms` : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      {(ex.status === 'QUEUED' || ex.status === 'RUNNING') && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Cancel execution"
+                          onClick={() => handleCancel(ex.id)}
+                        >
+                          <Square className="h-3.5 w-3.5 text-rose-400" />
+                        </Button>
+                      )}
+                      {(ex.status === 'FAILED' || ex.status === 'TIMED_OUT' || ex.status === 'CANCELLED') && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Retry execution"
+                          onClick={() => handleRetry(ex.id)}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      <Link href={`/executions/${ex.id}`}>
+                        <Button variant="ghost" size="icon" title="Inspect details">
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </Button>
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               ))}
