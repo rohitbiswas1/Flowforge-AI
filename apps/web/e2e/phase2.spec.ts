@@ -58,11 +58,15 @@ test.describe('FlowForge AI Phase 2 E2E', () => {
     await page.getByRole('button', { name: 'Create draft' }).click();
 
     await page.waitForURL('**/workflows/*/editor', { timeout: 15000 });
-    await expect(page.getByRole('heading', { name: `E2E Workflow ${uniqueId}` })).toBeVisible();
+    await expect(page.getByLabel('Workflow name')).toHaveValue(`E2E Workflow ${uniqueId}`, {
+      timeout: 15000,
+    });
 
     // 5. Verify persistence after refresh and in Workflows list
     await page.reload();
-    await expect(page.getByRole('heading', { name: `E2E Workflow ${uniqueId}` })).toBeVisible();
+    await expect(page.getByLabel('Workflow name')).toHaveValue(`E2E Workflow ${uniqueId}`, {
+      timeout: 15000,
+    });
 
     await sidebar.getByRole('link', { name: 'Workflows', exact: true }).click();
     await page.waitForURL('**/workflows');

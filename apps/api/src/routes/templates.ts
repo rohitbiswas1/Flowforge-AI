@@ -78,6 +78,7 @@ export function createTemplatesRouter(
               description: template.description,
               status: WorkflowStatus.DRAFT,
               privacyMode: Boolean(graph.privacyMode),
+              draftGraphJson: template.graphJson as object,
             },
           });
 

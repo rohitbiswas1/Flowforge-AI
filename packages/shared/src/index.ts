@@ -1,17 +1,6 @@
 import { z } from 'zod';
-
-export const NodeCategorySchema = z.enum(['trigger', 'action', 'logic', 'output']);
-export type NodeCategory = z.infer<typeof NodeCategorySchema>;
-
-export const ExecutionStatusSchema = z.enum([
-  'pending',
-  'running',
-  'completed',
-  'failed',
-  'cancelled',
-  'skipped',
-]);
-export type ExecutionStatus = z.infer<typeof ExecutionStatusSchema>;
+import { WorkflowGraphSchema } from './schemas.js';
+export * from './schemas.js';
 
 export const WorkflowStatusSchema = z.enum(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED']);
 export type WorkflowStatus = z.infer<typeof WorkflowStatusSchema>;
@@ -26,39 +15,6 @@ export const IntegrationStatusSchema = z.enum([
   'CONFIGURATION_REQUIRED',
 ]);
 export type IntegrationStatus = z.infer<typeof IntegrationStatusSchema>;
-
-export const WorkflowNodeSchema = z.object({
-  id: z.string().min(1),
-  type: z.string().min(1),
-  category: NodeCategorySchema,
-  label: z.string().min(1).max(120),
-  position: z.object({
-    x: z.number(),
-    y: z.number(),
-  }),
-  config: z.record(z.unknown()).default({}),
-  credentialId: z.string().optional(),
-});
-export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>;
-
-export const WorkflowEdgeSchema = z.object({
-  id: z.string().min(1),
-  source: z.string().min(1),
-  target: z.string().min(1),
-  sourceHandle: z.string().optional(),
-  targetHandle: z.string().optional(),
-});
-export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>;
-
-export const WorkflowGraphSchema = z.object({
-  id: z.string().min(1).optional(),
-  name: z.string().min(1).max(160),
-  description: z.string().max(1000).optional(),
-  nodes: z.array(WorkflowNodeSchema),
-  edges: z.array(WorkflowEdgeSchema),
-  privacyMode: z.boolean().default(false),
-});
-export type WorkflowGraph = z.infer<typeof WorkflowGraphSchema>;
 
 // --- Auth & User Schemas ---
 export const PasswordSchema = z
@@ -251,5 +207,29 @@ export const TEMPLATE_CATEGORIES = [
 export const APP_INFO = {
   name: 'FlowForge AI',
   tagline: 'Automate Anything. Code Nothing.',
-  version: '0.2.0',
+  version: '0.3.0',
 } as const;
+
+export const SaveDraftSchema = z.object({
+  revision: z.number().int().min(1),
+  name: z.string().trim().min(1).max(160).optional(),
+  description: z.string().max(1000).nullable().optional(),
+  privacyMode: z.boolean().optional(),
+  draftGraphJson: WorkflowGraphSchema,
+  viewportJson: z
+    .object({
+      x: z.number(),
+      y: z.number(),
+      zoom: z.number().min(0.1).max(4),
+    })
+    .optional(),
+});
+
+export const CreateVersionSchema = z.object({
+  changelog: z.string().trim().max(500).optional(),
+  graphJson: WorkflowGraphSchema.optional(),
+});
+
+export * from './nodes.js';
+export * from './validation.js';
+export * from './portable.js';

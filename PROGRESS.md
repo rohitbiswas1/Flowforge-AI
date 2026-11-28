@@ -16,8 +16,9 @@
 - [x] Dashboard shell, collapsible sidebar, dark/light theme, command palette, core pages
 
 ## Phase 3: Visual Workflow Editor
-- [ ] React Flow infinite canvas, mini-map, zoom/pan, drag-and-drop nodes
-- [ ] Node search, config panel, undo/redo, copy/paste, auto-save, JSON import/export, shortcuts
+- [x] React Flow infinite canvas, mini-map, zoom/pan, drag-and-drop nodes
+- [x] Node search, config panel, undo/redo, copy/paste, auto-save, JSON import/export, shortcuts
+- [x] Typed 12-node registry, O(V+E) graph validation, immutable version snapshots & restore
 
 ## Phase 4: Custom Workflow Execution Engine
 - [ ] Topological sort, cycle detection, dependency resolution, branching

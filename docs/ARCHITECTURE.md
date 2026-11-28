@@ -59,8 +59,8 @@ flowchart LR
 ## 4. Core Subsystems
 
 ### 4.1 Frontend (`apps/web`)
-- **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS + shadcn/ui.
-- **Visual Canvas:** `@xyflow/react` (React Flow) with infinite canvas, zoom/pan, mini-map, undo/redo history stack, copy/paste, keyboard shortcuts, auto-save, and live SSE node execution badges.
+- **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS.
+- **Visual Canvas:** Lazy-loaded (`next/dynamic`, `ssr: false`) `@xyflow/react` (React Flow) editor with infinite canvas, zoom/pan, mini-map, `React.memo` custom node cards, bounded undo/redo history stack (50 entries), copy/paste preserving internal edges, keyboard shortcuts, debounced auto-save (1.5s) with optimistic concurrency (`revision`), and portable JSON import/export.
 - **Global UX:** Collapsible sidebar, `Cmd+K` command palette, dark/light theme support, accessible controls.
 
 ### 4.2 Backend API & Worker (`apps/api`)

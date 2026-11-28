@@ -1,0 +1,1172 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import {
+  addEdge,
+  Background,
+  BackgroundVariant,
+  Controls,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  useReactFlow,
+  type Connection,
+  type Edge,
+  type IsValidConnection,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  GitBranch,
+  Play,
+  Redo2,
+  RotateCcw,
+  Save,
+  Settings2,
+  ShieldAlert,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import {
+  exportWorkflowToPortable,
+  getNodeDefinition,
+  parsePortableWorkflow,
+  validateWorkflowGraph,
+  type GraphValidationResult,
+  type WorkflowEdge,
+  type WorkflowNode,
+} from '@flowforge/shared';
+import { useApp } from '@/components/providers/app-provider';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { FlowForgeNode, type FlowCanvasNode } from './flow-node';
+import { NodeLibrary } from './node-library';
+import { NodeInspector, type CredentialOption } from './node-inspector';
+import {
+  cloneSelectionForPaste,
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type EditorHistoryState,
+} from './history';
+
+interface WorkflowVersionItem {
+  id: string;
+  version: number;
+  changelog: string | null;
+  createdAt: string;
+  createdBy?: { id: string; name: string | null; email: string };
+  graphJson: {
+    nodes?: WorkflowNode[];
+    edges?: WorkflowEdge[];
+  };
+}
+
+interface WorkflowResponse {
+  workflow: {
+    id: string;
+    name: string;
+    description: string | null;
+    status: string;
+    privacyMode: boolean;
+    revision: number;
+    draftGraphJson?: {
+      nodes?: WorkflowNode[];
+      edges?: WorkflowEdge[];
+    } | null;
+    viewportJson?: { x: number; y: number; zoom: number } | null;
+    versions: WorkflowVersionItem[];
+  };
+}
+
+type SaveState = 'saved' | 'unsaved' | 'saving' | 'failed' | 'conflict';
+
+const nodeTypes = { flowforge: FlowForgeNode };
+
+function toCanvasNodes(
+  nodes: WorkflowNode[],
+  validation: GraphValidationResult,
+  onOpenContextMenu: (e: React.MouseEvent, id: string) => void,
+): FlowCanvasNode[] {
+  const errIds = new Set(validation.issues.filter((i) => i.severity === 'error').map((i) => i.nodeId));
+  const warnIds = new Set(validation.issues.filter((i) => i.severity === 'warning').map((i) => i.nodeId));
+  return nodes.map((n) => ({
+    id: n.id,
+    type: 'flowforge',
+    position: n.position,
+    data: {
+      nodeType: n.type,
+      category: n.category,
+      label: n.label,
+      config: n.config ?? {},
+      credentialId: n.credentialId,
+      hasError: errIds.has(n.id),
+      hasWarning: warnIds.has(n.id),
+      onOpenContextMenu,
+    },
+  }));
+}
+
+function toCanvasEdges(edges: WorkflowEdge[]): Edge[] {
+  return edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    sourceHandle: e.sourceHandle ?? null,
+    targetHandle: e.targetHandle ?? null,
+    type: 'smoothstep',
+  }));
+}
+
+function fromCanvasGraph(nodes: FlowCanvasNode[], edges: Edge[]): {
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+} {
+  return {
+    nodes: nodes.map((n) => ({
+      id: n.id,
+      type: n.data.nodeType,
+      category: n.data.category,
+      label: n.data.label,
+      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+      config: n.data.config ?? {},
+      ...(n.data.credentialId ? { credentialId: n.data.credentialId } : {}),
+    })),
+    edges: edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}),
+      ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
+    })),
+  };
+}
+
+function EditorInner({ workflowId }: { workflowId: string }) {
+  const { activeWorkspace, toast } = useApp();
+  const reactFlow = useReactFlow<FlowCanvasNode, Edge>();
+  const readOnly = activeWorkspace?.role === 'VIEWER';
+
+  const [loading, setLoading] = React.useState(true);
+  const [workflowName, setWorkflowName] = React.useState('Untitled Workflow');
+  const [workflowDesc, setWorkflowDesc] = React.useState<string | null>(null);
+  const [workflowStatus, setWorkflowStatus] = React.useState('DRAFT');
+  const [privacyMode, setPrivacyMode] = React.useState(false);
+  const [revision, setRevision] = React.useState(1);
+  const [versions, setVersions] = React.useState<WorkflowVersionItem[]>([]);
+  const [credentials, setCredentials] = React.useState<CredentialOption[]>([]);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowCanvasNode>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [history, setHistory] = React.useState<EditorHistoryState>(() =>
+    createHistoryState({ nodes: [], edges: [] }),
+  );
+  const [clipboard, setClipboard] = React.useState<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] } | null>(null);
+
+  const [saveState, setSaveState] = React.useState<SaveState>('saved');
+  const [libraryCollapsed, setLibraryCollapsed] = React.useState(false);
+  const [bottomOpen, setBottomOpen] = React.useState(false);
+  const [snapToGrid, setSnapToGrid] = React.useState(true);
+  const [showMiniMap, setShowMiniMap] = React.useState(true);
+  const [recentTypes, setRecentTypes] = React.useState<string[]>([]);
+
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [versionsOpen, setVersionsOpen] = React.useState(false);
+  const [saveVersionOpen, setSaveVersionOpen] = React.useState(false);
+  const [changelog, setChangelog] = React.useState('');
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importText, setImportText] = React.useState('');
+  const [importErrors, setImportErrors] = React.useState<string[]>([]);
+  const [contextMenu, setContextMenu] = React.useState<{ x: number; y: number; nodeId: string } | null>(null);
+
+  const reactFlowRef = React.useRef(reactFlow);
+  reactFlowRef.current = reactFlow;
+  const saveSeqRef = React.useRef(0);
+  const skipNextAutoSaveRef = React.useRef(true);
+  const revisionRef = React.useRef(1);
+  revisionRef.current = revision;
+  const activeWorkspaceId = activeWorkspace?.id;
+
+  const openNodeContextMenu = React.useCallback((e: React.MouseEvent, nodeId: string) => {
+    setContextMenu({ x: e.clientX, y: e.clientY, nodeId });
+  }, []);
+
+  const currentGraph = React.useMemo(() => fromCanvasGraph(nodes, edges), [nodes, edges]);
+  const validation = React.useMemo(
+    () => validateWorkflowGraph(currentGraph.nodes, currentGraph.edges),
+    [currentGraph],
+  );
+
+  const selectedNode = React.useMemo(
+    () => nodes.find((n) => n.selected) ?? null,
+    [nodes],
+  );
+
+  // Sync validation warning/error flags onto nodes without triggering history push
+  React.useEffect(() => {
+    const errIds = new Set(validation.issues.filter((i) => i.severity === 'error').map((i) => i.nodeId));
+    const warnIds = new Set(validation.issues.filter((i) => i.severity === 'warning').map((i) => i.nodeId));
+    setNodes((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        const nextErr = errIds.has(n.id);
+        const nextWarn = warnIds.has(n.id);
+        if (n.data.hasError === nextErr && n.data.hasWarning === nextWarn) return n;
+        changed = true;
+        return { ...n, data: { ...n.data, hasError: nextErr, hasWarning: nextWarn } };
+      });
+      return changed ? next : prev;
+    });
+  }, [validation, setNodes]);
+
+  const applyGraphToCanvas = React.useCallback(
+    (rawNodes: WorkflowNode[], rawEdges: WorkflowEdge[], recordHistory = true) => {
+      const val = validateWorkflowGraph(rawNodes, rawEdges);
+      setNodes((prev) => {
+        const selectedIds = new Set(prev.filter((n) => n.selected).map((n) => n.id));
+        return toCanvasNodes(rawNodes, val, openNodeContextMenu).map((n) =>
+          selectedIds.has(n.id) ? { ...n, selected: true } : n,
+        );
+      });
+      setEdges(toCanvasEdges(rawEdges));
+      if (recordHistory) {
+        setHistory((h) => pushHistoryState(h, { nodes: rawNodes, edges: rawEdges }));
+      }
+      setSaveState('unsaved');
+    },
+    [openNodeContextMenu, setEdges, setNodes],
+  );
+
+  // Load workflow & credentials
+  const loadWorkflow = React.useCallback(async () => {
+    if (!activeWorkspaceId) return;
+    setLoading(true);
+    try {
+      const [wfRes, credRes] = await Promise.all([
+        fetch(`/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`, {
+          cache: 'no-store',
+        }),
+        fetch(`/api/backend/workspaces/${activeWorkspaceId}/credentials`, {
+          cache: 'no-store',
+        }),
+      ]);
+
+      if (credRes.ok) {
+        const cBody = (await credRes.json()) as { credentials: CredentialOption[] };
+        setCredentials(cBody.credentials);
+      }
+
+      if (!wfRes.ok) {
+        toast('Failed to load workflow', 'error');
+        return;
+      }
+
+      const body = (await wfRes.json()) as WorkflowResponse;
+      const wf = body.workflow;
+      setWorkflowName(wf.name);
+      setWorkflowDesc(wf.description);
+      setWorkflowStatus(wf.status);
+      setPrivacyMode(wf.privacyMode);
+      setRevision(wf.revision);
+      setVersions(wf.versions);
+
+      const initialGraph = wf.draftGraphJson ?? wf.versions[0]?.graphJson ?? { nodes: [], edges: [] };
+      const initNodes = Array.isArray(initialGraph.nodes) ? initialGraph.nodes : [];
+      const initEdges = Array.isArray(initialGraph.edges) ? initialGraph.edges : [];
+      const initVal = validateWorkflowGraph(initNodes, initEdges);
+
+      skipNextAutoSaveRef.current = true;
+      setNodes(toCanvasNodes(initNodes, initVal, openNodeContextMenu));
+      setEdges(toCanvasEdges(initEdges));
+      setHistory(createHistoryState({ nodes: initNodes, edges: initEdges }));
+      setSaveState('saved');
+
+      if (wf.viewportJson) {
+        setTimeout(() => {
+          reactFlowRef.current.setViewport(wf.viewportJson!);
+        }, 50);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspaceId, workflowId, openNodeContextMenu, setEdges, setNodes, toast]);
+
+  React.useEffect(() => {
+    void loadWorkflow();
+  }, [loadWorkflow]);
+
+  // Persist draft with optimistic concurrency & stale-response guard
+  const persistDraft = React.useCallback(
+    async (attempt = 0) => {
+      if (!activeWorkspace || readOnly) return;
+      const seq = ++saveSeqRef.current;
+      setSaveState('saving');
+
+      const graph = fromCanvasGraph(nodes, edges);
+      const viewport = reactFlow.getViewport();
+
+      try {
+        const res = await fetch(
+          `/api/backend/workspaces/${activeWorkspace.id}/workflows/${workflowId}/draft`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              revision: revisionRef.current,
+              name: workflowName.trim() || 'Untitled Workflow',
+              description: workflowDesc,
+              privacyMode,
+              draftGraphJson: {
+                name: workflowName.trim() || 'Untitled Workflow',
+                description: workflowDesc ?? undefined,
+                privacyMode,
+                nodes: graph.nodes,
+                edges: graph.edges,
+              },
+              viewportJson: {
+                x: Math.round(viewport.x),
+                y: Math.round(viewport.y),
+                zoom: Number(viewport.zoom.toFixed(2)),
+              },
+            }),
+          },
+        );
+
+        if (seq !== saveSeqRef.current) return;
+
+        if (res.status === 409) {
+          setSaveState('conflict');
+          toast('Revision conflict: workflow modified elsewhere', 'error');
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        const data = (await res.json()) as { workflow: { revision: number } };
+        setRevision(data.workflow.revision);
+        setSaveState('saved');
+      } catch {
+        if (seq !== saveSeqRef.current) return;
+        if (attempt < 2) {
+          setTimeout(() => void persistDraft(attempt + 1), 800 * (attempt + 1));
+        } else {
+          setSaveState('failed');
+        }
+      }
+    },
+    [activeWorkspace, edges, nodes, privacyMode, reactFlow, readOnly, toast, workflowDesc, workflowId, workflowName],
+  );
+
+  const persistDraftRef = React.useRef(persistDraft);
+  persistDraftRef.current = persistDraft;
+
+  // Debounced Auto-Save (1.5s)
+  React.useEffect(() => {
+    if (loading || readOnly) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+    setSaveState('unsaved');
+    const timer = setTimeout(() => {
+      void persistDraftRef.current();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [nodes, edges, workflowName, privacyMode, loading, readOnly]);
+
+  // Warn before leaving with unsaved changes
+  React.useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (saveState === 'unsaved' || saveState === 'saving' || saveState === 'failed') {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [saveState]);
+
+  const handleAddNode = React.useCallback(
+    (nodeType: string, position?: { x: number; y: number }) => {
+      if (readOnly) return;
+      const def = getNodeDefinition(nodeType);
+      if (!def) return;
+
+      const id = `node_${crypto.randomUUID().slice(0, 8)}`;
+      const pos = position ?? {
+        x: 80 + (nodes.length % 4) * 280,
+        y: 100 + Math.floor(nodes.length / 4) * 140,
+      };
+      const newNode: WorkflowNode = {
+        id,
+        type: def.type,
+        category: def.category,
+        label: def.name,
+        position: pos,
+        config: structuredClone(def.defaultConfig),
+      };
+
+      const nextGraph = {
+        nodes: [...currentGraph.nodes, newNode],
+        edges: currentGraph.edges,
+      };
+      applyGraphToCanvas(nextGraph.nodes, nextGraph.edges, true);
+      setRecentTypes((prev) => [def.type, ...prev.filter((t) => t !== def.type)].slice(0, 4));
+    },
+    [applyGraphToCanvas, currentGraph, nodes.length, readOnly],
+  );
+
+  const isValidConnection: IsValidConnection = React.useCallback(
+    (conn) => {
+      if (readOnly) return false;
+      if (!conn.source || !conn.target || conn.source === conn.target) return false;
+
+      const sourceNode = nodes.find((n) => n.id === conn.source);
+      const targetNode = nodes.find((n) => n.id === conn.target);
+      if (!sourceNode || !targetNode) return false;
+
+      const duplicate = edges.some(
+        (e) =>
+          e.source === conn.source &&
+          e.target === conn.target &&
+          (e.sourceHandle ?? 'out') === (conn.sourceHandle ?? 'out') &&
+          (e.targetHandle ?? 'in') === (conn.targetHandle ?? 'in'),
+      );
+      if (duplicate) return false;
+
+      const testEdges: WorkflowEdge[] = [
+        ...currentGraph.edges,
+        {
+          id: '__preview__',
+          source: conn.source,
+          target: conn.target,
+          ...(conn.sourceHandle ? { sourceHandle: conn.sourceHandle } : {}),
+          ...(conn.targetHandle ? { targetHandle: conn.targetHandle } : {}),
+        },
+      ];
+      const check = validateWorkflowGraph(currentGraph.nodes, testEdges);
+      return check.valid;
+    },
+    [currentGraph, edges, nodes, readOnly],
+  );
+
+  const onConnect = React.useCallback(
+    (connection: Connection) => {
+      if (readOnly || !connection.source || !connection.target) return;
+      const newEdge: Edge = {
+        ...connection,
+        id: `edge_${crypto.randomUUID().slice(0, 8)}`,
+        type: 'smoothstep',
+      };
+      const nextEdges = addEdge(newEdge, edges);
+      setEdges(nextEdges);
+      const nextGraph = fromCanvasGraph(nodes, nextEdges);
+      setHistory((h) => pushHistoryState(h, nextGraph));
+      setSaveState('unsaved');
+    },
+    [edges, nodes, readOnly, setEdges],
+  );
+
+  const handleUndo = React.useCallback(() => {
+    setHistory((h) => {
+      if (h.past.length === 0) return h;
+      const next = undoHistoryState(h);
+      const val = validateWorkflowGraph(next.present.nodes, next.present.edges);
+      setNodes((prev) => {
+        const selectedIds = new Set(prev.filter((n) => n.selected).map((n) => n.id));
+        return toCanvasNodes(next.present.nodes, val, openNodeContextMenu).map((n) =>
+          selectedIds.has(n.id) ? { ...n, selected: true } : n,
+        );
+      });
+      setEdges(toCanvasEdges(next.present.edges));
+      setSaveState('unsaved');
+      return next;
+    });
+  }, [openNodeContextMenu, setEdges, setNodes]);
+
+  const handleRedo = React.useCallback(() => {
+    setHistory((h) => {
+      if (h.future.length === 0) return h;
+      const next = redoHistoryState(h);
+      const val = validateWorkflowGraph(next.present.nodes, next.present.edges);
+      setNodes((prev) => {
+        const selectedIds = new Set(prev.filter((n) => n.selected).map((n) => n.id));
+        return toCanvasNodes(next.present.nodes, val, openNodeContextMenu).map((n) =>
+          selectedIds.has(n.id) ? { ...n, selected: true } : n,
+        );
+      });
+      setEdges(toCanvasEdges(next.present.edges));
+      setSaveState('unsaved');
+      return next;
+    });
+  }, [openNodeContextMenu, setEdges, setNodes]);
+
+  const handleDeleteNode = React.useCallback(
+    (nodeId: string) => {
+      if (readOnly) return;
+      const nextNodes = currentGraph.nodes.filter((n) => n.id !== nodeId);
+      const nextEdges = currentGraph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+      applyGraphToCanvas(nextNodes, nextEdges, true);
+      setContextMenu(null);
+    },
+    [applyGraphToCanvas, currentGraph, readOnly],
+  );
+
+  const handleDuplicateNode = React.useCallback(
+    (nodeId: string) => {
+      if (readOnly) return;
+      const target = currentGraph.nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const cloned = cloneSelectionForPaste([target], currentGraph.edges);
+      applyGraphToCanvas(
+        [...currentGraph.nodes, ...cloned.nodes],
+        [...currentGraph.edges, ...cloned.edges],
+        true,
+      );
+      setContextMenu(null);
+    },
+    [applyGraphToCanvas, currentGraph, readOnly],
+  );
+
+  // Keyboard shortcuts
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+      if (isTyping) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (mod && e.key.toLowerCase() === 'z' && e.shiftKey) {
+        e.preventDefault();
+        handleRedo();
+      } else if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void persistDraft();
+      } else if (mod && e.key.toLowerCase() === 'c') {
+        const selectedIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id));
+        if (selectedIds.size > 0) {
+          const selNodes = currentGraph.nodes.filter((n) => selectedIds.has(n.id));
+          setClipboard({ nodes: selNodes, edges: currentGraph.edges });
+          toast(`Copied ${selNodes.length} node(s)`, 'default');
+        }
+      } else if (mod && e.key.toLowerCase() === 'v') {
+        if (!readOnly && clipboard && clipboard.nodes.length > 0) {
+          e.preventDefault();
+          const pasted = cloneSelectionForPaste(clipboard.nodes, clipboard.edges);
+          applyGraphToCanvas(
+            [...currentGraph.nodes, ...pasted.nodes],
+            [...currentGraph.edges, ...pasted.edges],
+            true,
+          );
+        }
+      } else if (mod && e.key.toLowerCase() === 'd') {
+        if (!readOnly) {
+          e.preventDefault();
+          const selectedIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id));
+          const selNodes = currentGraph.nodes.filter((n) => selectedIds.has(n.id));
+          if (selNodes.length > 0) {
+            const dup = cloneSelectionForPaste(selNodes, currentGraph.edges);
+            applyGraphToCanvas(
+              [...currentGraph.nodes, ...dup.nodes],
+              [...currentGraph.edges, ...dup.edges],
+              true,
+            );
+          }
+        }
+      } else if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setNodes((prev) => prev.map((n) => ({ ...n, selected: true })));
+      } else if (e.key === 'Escape') {
+        setNodes((prev) => prev.map((n) => ({ ...n, selected: false })));
+        setContextMenu(null);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !readOnly) {
+        const selectedNodeIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id));
+        const selectedEdgeIds = new Set(edges.filter((ed) => ed.selected).map((ed) => ed.id));
+        if (selectedNodeIds.size > 0 || selectedEdgeIds.size > 0) {
+          e.preventDefault();
+          const nextNodes = currentGraph.nodes.filter((n) => !selectedNodeIds.has(n.id));
+          const nextEdges = currentGraph.edges.filter(
+            (ed) =>
+              !selectedEdgeIds.has(ed.id) &&
+              !selectedNodeIds.has(ed.source) &&
+              !selectedNodeIds.has(ed.target),
+          );
+          applyGraphToCanvas(nextNodes, nextEdges, true);
+        }
+      } else if (e.key.toLowerCase() === 'f' && !mod) {
+        reactFlow.fitView({ duration: 250 });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    applyGraphToCanvas,
+    clipboard,
+    currentGraph,
+    edges,
+    handleRedo,
+    handleUndo,
+    nodes,
+    persistDraft,
+    reactFlow,
+    readOnly,
+    setNodes,
+    toast,
+  ]);
+
+  function handleExportJson() {
+    const portable = exportWorkflowToPortable({
+      name: workflowName,
+      description: workflowDesc,
+      privacyMode,
+      nodes: currentGraph.nodes,
+      edges: currentGraph.edges,
+      viewport: reactFlow.getViewport(),
+    });
+    const blob = new Blob([JSON.stringify(portable, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${workflowName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'workflow'}.flowforge.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('Workflow exported as portable JSON', 'success');
+  }
+
+  function handleImportConfirm(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = parsePortableWorkflow(importText);
+    if (!parsed.success) {
+      setImportErrors(parsed.errors);
+      return;
+    }
+    const graphValidation = validateWorkflowGraph(parsed.data.nodes, parsed.data.edges);
+    if (!graphValidation.valid) {
+      setImportErrors(graphValidation.issues.map((i) => i.message));
+      return;
+    }
+
+    setWorkflowName(parsed.data.name);
+    setWorkflowDesc(parsed.data.description ?? null);
+    setPrivacyMode(parsed.data.privacyMode);
+    applyGraphToCanvas(parsed.data.nodes, parsed.data.edges, true);
+    setImportOpen(false);
+    setImportText('');
+    setImportErrors([]);
+    toast('Workflow imported into draft', 'success');
+  }
+
+  async function handleSaveVersion(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeWorkspace || readOnly) return;
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/workflows/${workflowId}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          changelog: changelog.trim() || undefined,
+          graphJson: {
+            name: workflowName,
+            description: workflowDesc ?? undefined,
+            privacyMode,
+            nodes: currentGraph.nodes,
+            edges: currentGraph.edges,
+          },
+        }),
+      },
+    );
+    if (!res.ok) {
+      const err = (await res.json()) as { error?: { message?: string } };
+      toast(err.error?.message ?? 'Failed to save version', 'error');
+      return;
+    }
+    const data = (await res.json()) as {
+      version: WorkflowVersionItem;
+      workflow: { revision: number };
+    };
+    setVersions((prev) => [data.version, ...prev]);
+    setRevision(data.workflow.revision);
+    setSaveVersionOpen(false);
+    setChangelog('');
+    setSaveState('saved');
+    toast(`Saved immutable snapshot v${data.version.version}`, 'success');
+  }
+
+  async function handleRestoreVersion(versionId: string) {
+    if (!activeWorkspace || readOnly) return;
+    const res = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/workflows/${workflowId}/versions/${versionId}/restore`,
+      { method: 'POST' },
+    );
+    if (!res.ok) {
+      toast('Failed to restore version', 'error');
+      return;
+    }
+    setVersionsOpen(false);
+    await loadWorkflow();
+    toast('Version restored as active draft', 'success');
+  }
+
+  if (loading) {
+    return (
+      <div className="flex h-[calc(100vh-3.5rem)] items-center justify-center text-xs text-[var(--text-muted)]">
+        Loading visual workflow editor...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-[var(--bg)]">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+        <div className="flex items-center gap-2">
+          <Link href="/workflows">
+            <Button variant="ghost" size="icon" aria-label="Back to workflows">
+              <ArrowLeft className="h-4 w-4" />
+            </Button>
+          </Link>
+          <input
+            aria-label="Workflow name"
+            disabled={readOnly}
+            value={workflowName}
+            onChange={(e) => setWorkflowName(e.target.value)}
+            className="h-8 w-48 rounded border border-transparent bg-transparent px-2 text-sm font-semibold hover:border-[var(--border)] focus:border-violet-500 focus:bg-[var(--surface-elevated)] focus:outline-none disabled:opacity-70"
+          />
+          <Badge>{workflowStatus}</Badge>
+          {readOnly && <Badge tone="amber">Read-only (Viewer)</Badge>}
+          <span className="text-[11px] text-[var(--text-muted)]">
+            {saveState === 'saving' && 'Saving...'}
+            {saveState === 'saved' && 'Saved'}
+            {saveState === 'unsaved' && 'Unsaved changes'}
+            {saveState === 'failed' && 'Save failed'}
+            {saveState === 'conflict' && 'Revision conflict'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Undo (Cmd/Ctrl+Z)"
+            aria-label="Undo"
+            disabled={readOnly || history.past.length === 0}
+            onClick={handleUndo}
+          >
+            <Undo2 className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Redo (Cmd/Ctrl+Shift+Z)"
+            aria-label="Redo"
+            disabled={readOnly || history.future.length === 0}
+            onClick={handleRedo}
+          >
+            <Redo2 className="h-4 w-4" />
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setBottomOpen(true);
+              toast(
+                validation.executionReady
+                  ? 'Workflow graph is valid and ready for Phase 4 execution.'
+                  : `Found ${validation.issues.length} validation issue(s).`,
+                validation.valid ? 'success' : 'error',
+              );
+            }}
+          >
+            {validation.valid ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+            )}
+            Validate
+          </Button>
+
+          <Button variant="outline" size="sm" disabled={readOnly} onClick={() => setImportOpen(true)}>
+            <Upload className="h-3.5 w-3.5" /> Import
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleExportJson}>
+            <Download className="h-3.5 w-3.5" /> Export
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={readOnly}
+            onClick={() => setSaveVersionOpen(true)}
+          >
+            <Save className="h-3.5 w-3.5" /> Save Version
+          </Button>
+
+          <Button variant="outline" size="sm" onClick={() => setVersionsOpen(true)}>
+            <GitBranch className="h-3.5 w-3.5" /> Versions ({versions.length})
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Editor settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings2 className="h-4 w-4" />
+          </Button>
+
+          <Button
+            size="sm"
+            disabled
+            title="Workflow execution engine arrives in Phase 4"
+            className="opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" /> Run (Phase 4)
+          </Button>
+        </div>
+      </div>
+
+      {/* Main 3-Pane Workspace */}
+      <div className="flex min-h-0 flex-1">
+        <NodeLibrary
+          collapsed={libraryCollapsed}
+          onToggleCollapse={() => setLibraryCollapsed((p) => !p)}
+          recentTypes={recentTypes}
+          readOnly={readOnly}
+          onAddNode={(type) => handleAddNode(type)}
+        />
+
+        {/* Center Canvas */}
+        <div
+          className="relative flex-1"
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            if (readOnly) return;
+            const nodeType = e.dataTransfer.getData('application/flowforge-node');
+            if (!nodeType) return;
+            const pos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            handleAddNode(nodeType, pos);
+          }}
+          onClick={() => setContextMenu(null)}
+        >
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            onNodesChange={readOnly ? undefined : onNodesChange}
+            onEdgesChange={readOnly ? undefined : onEdgesChange}
+            onConnect={onConnect}
+            isValidConnection={isValidConnection}
+            onNodeDragStop={() => {
+              if (!readOnly) {
+                setHistory((h) => pushHistoryState(h, fromCanvasGraph(nodes, edges)));
+              }
+            }}
+            snapToGrid={snapToGrid}
+            snapGrid={[16, 16]}
+            nodesDraggable={!readOnly}
+            nodesConnectable={!readOnly}
+            elementsSelectable
+            fitView
+            className="bg-[var(--bg)]"
+          >
+            <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#3f3f46" />
+            <Controls className="!border !border-[var(--border)] !bg-[var(--surface)]" />
+            {showMiniMap && (
+              <MiniMap
+                className="!border !border-[var(--border)] !bg-[var(--surface)]"
+                nodeColor="#8b5cf6"
+              />
+            )}
+          </ReactFlow>
+
+          {/* Empty Canvas Onboarding */}
+          {nodes.length === 0 && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+              <div className="max-w-sm rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface)]/90 p-5 text-center shadow-sm">
+                <p className="text-sm font-medium">Start building your workflow</p>
+                <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+                  Drag or click a Trigger node from the left library to place your first node on the
+                  canvas.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Node Context Menu */}
+          {contextMenu && !readOnly && (
+            <div
+              style={{ top: contextMenu.y, left: contextMenu.x }}
+              className="fixed z-50 w-40 rounded-md border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                onClick={() => handleDuplicateNode(contextMenu.nodeId)}
+                className="flex w-full rounded px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)]"
+              >
+                Duplicate node
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteNode(contextMenu.nodeId)}
+                className="flex w-full rounded px-2.5 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-500/10"
+              >
+                Delete node
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right Node Inspector */}
+        <NodeInspector
+          node={selectedNode}
+          credentials={credentials}
+          readOnly={readOnly}
+          onChangeLabel={(nodeId, label) => {
+            const nextNodes = currentGraph.nodes.map((n) =>
+              n.id === nodeId ? { ...n, label } : n,
+            );
+            applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+          }}
+          onChangeConfig={(nodeId, nextConfig) => {
+            const nextNodes = currentGraph.nodes.map((n) =>
+              n.id === nodeId ? { ...n, config: nextConfig } : n,
+            );
+            applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+          }}
+          onChangeCredential={(nodeId, credentialId) => {
+            const nextNodes = currentGraph.nodes.map((n) =>
+              n.id === nodeId ? { ...n, credentialId } : n,
+            );
+            applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+          }}
+          onDuplicate={handleDuplicateNode}
+          onDelete={handleDeleteNode}
+        />
+      </div>
+
+      {/* Bottom Collapsible Panel */}
+      <div className="border-t border-[var(--border)] bg-[var(--surface)]">
+        <button
+          type="button"
+          onClick={() => setBottomOpen((p) => !p)}
+          className="flex w-full items-center justify-between px-4 py-1.5 text-xs hover:bg-[var(--surface-elevated)]"
+        >
+          <div className="flex items-center gap-4">
+            <span className="font-medium">
+              Validation ({validation.issues.length} issue{validation.issues.length === 1 ? '' : 's'})
+            </span>
+            <span className="text-[var(--text-muted)]">
+              Nodes: {validation.stats.nodeCount} • Edges: {validation.stats.edgeCount} • Max Depth:{' '}
+              {validation.stats.maxDepth}
+            </span>
+            <span className="text-[var(--text-muted)]">Revision: {revision}</span>
+          </div>
+          {bottomOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+        </button>
+
+        {bottomOpen && (
+          <div className="grid max-h-44 gap-4 overflow-y-auto border-t border-[var(--border)] p-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Validation Issues
+              </p>
+              {validation.issues.length === 0 ? (
+                <p className="text-xs text-emerald-400">No structural or configuration issues found.</p>
+              ) : (
+                validation.issues.map((issue, idx) => (
+                  <div
+                    key={`${issue.code}-${idx}`}
+                    className={`flex items-start gap-1.5 text-xs ${
+                      issue.severity === 'error' ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  >
+                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{issue.message}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Execution Logs (Reserved for Phase 4)
+              </p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Live node execution logs and input/output inspection will stream here once the DAG
+                execution engine is enabled in Phase 4.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Save Version Dialog */}
+      <Dialog
+        open={saveVersionOpen}
+        onClose={() => setSaveVersionOpen(false)}
+        title="Save Immutable Version"
+        description="Creates a permanent, read-only workflow snapshot."
+      >
+        <form onSubmit={handleSaveVersion} className="space-y-4">
+          <Input
+            label="Changelog (optional)"
+            placeholder="e.g., Added HTTP retry settings"
+            value={changelog}
+            onChange={(e) => setChangelog(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setSaveVersionOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">Create version</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Version History Dialog */}
+      <Dialog
+        open={versionsOpen}
+        onClose={() => setVersionsOpen(false)}
+        title="Version History"
+        description="Restore any historical snapshot as the active mutable draft."
+      >
+        <div className="max-h-72 space-y-2 overflow-y-auto">
+          {versions.map((v) => (
+            <div
+              key={v.id}
+              className="flex items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
+            >
+              <div>
+                <p className="font-medium">
+                  v{v.version} — {v.changelog || 'Snapshot'}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {new Date(v.createdAt).toLocaleString()} •{' '}
+                  {Array.isArray(v.graphJson?.nodes) ? v.graphJson.nodes.length : 0} nodes
+                </p>
+              </div>
+              {!readOnly && (
+                <Button variant="outline" size="sm" onClick={() => handleRestoreVersion(v.id)}>
+                  <RotateCcw className="h-3 w-3" /> Restore
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </Dialog>
+
+      {/* Import JSON Dialog */}
+      <Dialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import Portable Workflow JSON"
+        description="Importing replaces the current draft canvas after schema validation."
+      >
+        <form onSubmit={handleImportConfirm} className="space-y-4">
+          <input
+            type="file"
+            accept=".json,application/json"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                setImportText(await file.text());
+                setImportErrors([]);
+              }
+            }}
+            className="block w-full text-xs text-[var(--text-muted)]"
+          />
+          <textarea
+            rows={6}
+            placeholder="Paste exported .flowforge.json content..."
+            value={importText}
+            onChange={(e) => {
+              setImportText(e.target.value);
+              setImportErrors([]);
+            }}
+            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2 font-mono text-[11px]"
+          />
+          {importErrors.length > 0 && (
+            <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-400">
+              {importErrors.map((err) => (
+                <p key={err}>• {err}</p>
+              ))}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setImportOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">Replace draft</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Editor Settings Dialog */}
+      <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Editor Settings">
+        <div className="space-y-3 text-xs">
+          <label className="flex items-center justify-between">
+            <span>Snap to 16px grid</span>
+            <input
+              type="checkbox"
+              checked={snapToGrid}
+              onChange={(e) => setSnapToGrid(e.target.checked)}
+              className="h-4 w-4 accent-violet-600"
+            />
+          </label>
+          <label className="flex items-center justify-between">
+            <span>Show mini-map</span>
+            <input
+              type="checkbox"
+              checked={showMiniMap}
+              onChange={(e) => setShowMiniMap(e.target.checked)}
+              className="h-4 w-4 accent-violet-600"
+            />
+          </label>
+          <label className="flex items-center justify-between">
+            <span>Privacy Mode (keep local, no external AI)</span>
+            <input
+              type="checkbox"
+              disabled={readOnly}
+              checked={privacyMode}
+              onChange={(e) => setPrivacyMode(e.target.checked)}
+              className="h-4 w-4 accent-violet-600"
+            />
+          </label>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+export function WorkflowEditor({ workflowId }: { workflowId: string }) {
+  return (
+    <ReactFlowProvider>
+      <EditorInner workflowId={workflowId} />
+    </ReactFlowProvider>
+  );
+}

@@ -45,6 +45,9 @@ All routes require `Authorization: Bearer <token>`.
 - `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/duplicate` — Duplicate workflow as new draft (`EDITOR+`).
 - `DELETE /api/v1/workspaces/:workspaceId/workflows/:workflowId` — Delete workflow (`ADMIN+`).
 - `GET /api/v1/workspaces/:workspaceId/workflows/:workflowId/versions` — List immutable version snapshots (`VIEWER+`).
+- `PUT /api/v1/workspaces/:workspaceId/workflows/:workflowId/draft` — Save mutable draft (`draftGraphJson`, `viewportJson`) with optimistic concurrency (`revision` check -> `409 REVISION_CONFLICT`), structural graph validation, and workspace credential ownership verification (`EDITOR+`).
+- `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/versions` — Create immutable `WorkflowVersion` snapshot + normalized `WorkflowNode`/`WorkflowConnection` rows in a transaction and record audit log (`EDITOR+`).
+- `POST /api/v1/workspaces/:workspaceId/workflows/:workflowId/versions/:versionId/restore` — Restore a historical version snapshot as the active mutable draft without mutating historical snapshots (`EDITOR+`).
 
 ## 6. Templates, Credentials, Integrations, Executions & Dashboard
 - `GET /api/v1/templates` — List templates (filter by `category`, `search`).

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { APP_INFO } from '@flowforge/shared';
 import { createApp } from './app.js';
 
 describe('API Foundation Endpoints', () => {
@@ -36,7 +37,7 @@ describe('API Foundation Endpoints', () => {
     const body = (await res.json()) as { status: string; service: string; version: string };
     expect(body.status).toBe('ok');
     expect(body.service).toBe('flowforge-api');
-    expect(body.version).toBe('0.2.0');
+    expect(body.version).toBe(APP_INFO.version);
   });
 
   it('GET /api/v1/info returns FlowForge AI metadata', async () => {

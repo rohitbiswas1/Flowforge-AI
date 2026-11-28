@@ -1,6 +1,12 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { NodeCategory, prisma, WorkflowStatus, WorkspaceRole, type Prisma } from '@flowforge/database';
-import { CreateWorkflowSchema, UpdateWorkflowSchema } from '@flowforge/shared';
+import {
+  CreateVersionSchema,
+  CreateWorkflowSchema,
+  SaveDraftSchema,
+  UpdateWorkflowSchema,
+  validateWorkflowGraph,
+} from '@flowforge/shared';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
@@ -95,6 +101,7 @@ export function createWorkflowsRouter(
             description: data.description ?? null,
             status: WorkflowStatus.DRAFT,
             privacyMode: data.privacyMode ?? false,
+            draftGraphJson: defaultGraph as object,
           },
         });
 
@@ -337,6 +344,261 @@ export function createWorkflowsRouter(
         });
 
         res.json({ versions });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Mutable draft persistence with optimistic concurrency control
+  router.put(
+    '/:workflowId/draft',
+    requireWorkspaceRole(WorkspaceRole.EDITOR),
+    async (req, res, next) => {
+      try {
+        const data = SaveDraftSchema.parse(req.body);
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const existing = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+        });
+        if (!existing) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        if (existing.revision !== data.revision) {
+          throw new ApiError(
+            409,
+            'REVISION_CONFLICT',
+            'Workflow was modified in another session. Please reload the latest draft.',
+            { serverRevision: existing.revision },
+          );
+        }
+
+        // Structural graph validation (allow drafts with warnings, reject structural errors like cycles/invalid types)
+        const validation = validateWorkflowGraph(
+          data.draftGraphJson.nodes,
+          data.draftGraphJson.edges,
+        );
+        if (!validation.valid) {
+          const firstErr = validation.issues.find((i) => i.severity === 'error');
+          throw new ApiError(
+            400,
+            'INVALID_WORKFLOW_GRAPH',
+            firstErr?.message ?? 'Workflow graph contains structural errors.',
+            { issues: validation.issues },
+          );
+        }
+
+        // Verify any referenced credentialIds belong to this workspace
+        const credIds = data.draftGraphJson.nodes
+          .map((n) => n.credentialId)
+          .filter((id): id is string => Boolean(id));
+        if (credIds.length > 0) {
+          const validCount = await prisma.credential.count({
+            where: { workspaceId, id: { in: credIds } },
+          });
+          if (validCount !== new Set(credIds).size) {
+            throw new ApiError(
+              403,
+              'INVALID_CREDENTIAL_REFERENCE',
+              'One or more referenced credentials do not belong to this workspace.',
+            );
+          }
+        }
+
+        const updated = await prisma.workflow.update({
+          where: { id: existing.id },
+          data: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.privacyMode !== undefined ? { privacyMode: data.privacyMode } : {}),
+            draftGraphJson: data.draftGraphJson as object,
+            ...(data.viewportJson !== undefined ? { viewportJson: data.viewportJson as object } : {}),
+            revision: { increment: 1 },
+          },
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            status: true,
+            privacyMode: true,
+            revision: true,
+            updatedAt: true,
+          },
+        });
+
+        res.json({ workflow: updated, validation });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Create immutable workflow version snapshot
+  router.post(
+    '/:workflowId/versions',
+    requireWorkspaceRole(WorkspaceRole.EDITOR),
+    async (req, res, next) => {
+      try {
+        const data = CreateVersionSchema.parse(req.body);
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const existing = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+          include: {
+            versions: { orderBy: { version: 'desc' }, take: 1 },
+          },
+        });
+        if (!existing) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const graphToSnapshot = (data.graphJson ??
+          existing.draftGraphJson ??
+          existing.versions[0]?.graphJson) as {
+          name: string;
+          description?: string;
+          privacyMode?: boolean;
+          nodes: Array<{
+            id: string;
+            type: string;
+            category: string;
+            label: string;
+            position: { x: number; y: number };
+            config?: Record<string, unknown>;
+            credentialId?: string;
+          }>;
+          edges: Array<{
+            id: string;
+            source: string;
+            target: string;
+            sourceHandle?: string;
+            targetHandle?: string;
+          }>;
+        };
+
+        const validation = validateWorkflowGraph(
+          graphToSnapshot.nodes as never,
+          graphToSnapshot.edges as never,
+        );
+        if (!validation.valid) {
+          throw new ApiError(
+            400,
+            'INVALID_WORKFLOW_GRAPH',
+            'Cannot create version snapshot for a graph with structural errors.',
+            { issues: validation.issues },
+          );
+        }
+
+        const nextVersionNumber = (existing.versions[0]?.version ?? 0) + 1;
+
+        const result = await prisma.$transaction(async (tx) => {
+          const version = await tx.workflowVersion.create({
+            data: {
+              workflowId: existing.id,
+              version: nextVersionNumber,
+              changelog: data.changelog ?? `Version ${nextVersionNumber}`,
+              createdById: req.authUser!.id,
+              graphJson: graphToSnapshot as object,
+              nodes: {
+                create: graphToSnapshot.nodes.map((n) => ({
+                  nodeKey: n.id,
+                  type: n.type,
+                  category: mapNodeCategory(n.category),
+                  label: n.label,
+                  positionX: n.position.x,
+                  positionY: n.position.y,
+                  config: (n.config ?? {}) as object,
+                  credentialId: n.credentialId ?? null,
+                })),
+              },
+              connections: {
+                create: graphToSnapshot.edges.map((e) => ({
+                  edgeKey: e.id,
+                  sourceNodeKey: e.source,
+                  targetNodeKey: e.target,
+                  sourceHandle: e.sourceHandle ?? null,
+                  targetHandle: e.targetHandle ?? null,
+                })),
+              },
+            },
+            include: {
+              createdBy: { select: { id: true, name: true, email: true } },
+            },
+          });
+
+          const workflow = await tx.workflow.update({
+            where: { id: existing.id },
+            data: {
+              currentVersionId: version.id,
+              draftGraphJson: graphToSnapshot as object,
+              revision: { increment: 1 },
+            },
+          });
+
+          return { version, workflow };
+        });
+
+        await recordAuditLog({
+          workspaceId,
+          userId: req.authUser!.id,
+          action: 'workflow.version.create',
+          resourceType: 'workflow_version',
+          resourceId: result.version.id,
+          details: { workflowId: existing.id, version: nextVersionNumber },
+          ipAddress: req.ip,
+        });
+
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Restore a historical version as the active mutable draft (without mutating the snapshot)
+  router.post(
+    '/:workflowId/versions/:versionId/restore',
+    requireWorkspaceRole(WorkspaceRole.EDITOR),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+        const versionId = req.params.versionId as string;
+
+        const version = await prisma.workflowVersion.findFirst({
+          where: {
+            id: versionId,
+            workflowId,
+            workflow: { workspaceId },
+          },
+        });
+        if (!version) {
+          throw new ApiError(404, 'VERSION_NOT_FOUND', 'Workflow version not found.');
+        }
+
+        const workflow = await prisma.workflow.update({
+          where: { id: workflowId },
+          data: {
+            draftGraphJson: version.graphJson as object,
+            revision: { increment: 1 },
+          },
+        });
+
+        await recordAuditLog({
+          workspaceId,
+          userId: req.authUser!.id,
+          action: 'workflow.version.restore',
+          resourceType: 'workflow',
+          resourceId: workflowId,
+          details: { restoredVersionId: version.id, restoredVersion: version.version },
+          ipAddress: req.ip,
+        });
+
+        res.json({ workflow, restoredVersion: version });
       } catch (err) {
         next(err);
       }

@@ -1,0 +1,312 @@
+'use client';
+
+import * as React from 'react';
+import { Copy, KeyRound, Trash2 } from 'lucide-react';
+import { getNodeDefinition, validateNodeConfig, type NodeFieldSchema } from '@flowforge/shared';
+import type { FlowCanvasNode } from './flow-node';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+
+export interface CredentialOption {
+  id: string;
+  name: string;
+  provider: string;
+  maskedPreview: string;
+}
+
+function describeCron(cron: string): string {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return 'Custom cron expression (expected 5 fields)';
+  const [min, hour, dom, mon, dow] = parts;
+  if (min?.startsWith('*/') && hour === '*') {
+    return `Every ${min.slice(2)} minutes`;
+  }
+  if (dom === '*' && mon === '*' && dow === '*' && hour !== '*' && min !== '*') {
+    return `Every day at ${hour?.padStart(2, '0')}:${min?.padStart(2, '0')}`;
+  }
+  if (dom === '*' && mon === '*' && dow === '1' && hour !== '*') {
+    return `Every Monday at ${hour?.padStart(2, '0')}:${(min ?? '0').padStart(2, '0')}`;
+  }
+  return `Cron: ${cron}`;
+}
+
+export function NodeInspector({
+  node,
+  credentials,
+  readOnly,
+  onChangeLabel,
+  onChangeConfig,
+  onChangeCredential,
+  onDuplicate,
+  onDelete,
+}: {
+  node: FlowCanvasNode | null;
+  credentials: CredentialOption[];
+  readOnly: boolean;
+  onChangeLabel: (nodeId: string, label: string) => void;
+  onChangeConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
+  onChangeCredential: (nodeId: string, credentialId: string | undefined) => void;
+  onDuplicate: (nodeId: string) => void;
+  onDelete: (nodeId: string) => void;
+}) {
+  if (!node) {
+    return (
+      <aside className="hidden w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-5 lg:flex">
+        <p className="text-xs font-semibold">Node Inspector</p>
+        <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+          Select a node on the canvas to inspect its ports, edit configuration, or attach workspace
+          credentials.
+        </p>
+      </aside>
+    );
+  }
+
+  const def = getNodeDefinition(node.data.nodeType);
+  const validation = validateNodeConfig(node.data.nodeType, node.data.config);
+  const matchingCredentials = def?.credentialProvider
+    ? credentials.filter((c) => c.provider === def.credentialProvider)
+    : credentials;
+
+  function updateField(fieldName: string, value: unknown) {
+    if (!node) return;
+    onChangeConfig(node.id, {
+      ...node.data.config,
+      [fieldName]: value,
+    });
+  }
+
+  return (
+    <aside className="flex w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]">
+      <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-semibold">{def?.name ?? node.data.nodeType}</p>
+          <p className="truncate text-[11px] text-[var(--text-muted)]">{node.data.nodeType}</p>
+        </div>
+        <Badge tone={validation.success ? 'emerald' : 'rose'}>
+          {validation.success ? 'Valid' : 'Invalid'}
+        </Badge>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {def && <p className="text-xs leading-relaxed text-[var(--text-muted)]">{def.description}</p>}
+
+        {/* Node Name */}
+        <div className="space-y-1.5">
+          <label htmlFor="inspector-node-label" className="block text-xs font-medium text-[var(--text-muted)]">
+            Node Name
+          </label>
+          <input
+            id="inspector-node-label"
+            disabled={readOnly}
+            value={node.data.label}
+            onChange={(e) => onChangeLabel(node.id, e.target.value)}
+            className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 text-xs focus:border-violet-500 focus:outline-none disabled:opacity-60"
+          />
+        </div>
+
+        {/* Dynamic Fields */}
+        {def?.fields.map((field) => (
+          <DynamicField
+            key={field.name}
+            field={field}
+            value={node.data.config[field.name]}
+            readOnly={readOnly}
+            onChange={(val) => updateField(field.name, val)}
+          />
+        ))}
+
+        {/* Schedule Preview */}
+        {node.data.nodeType === 'schedule_trigger' && (
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+            Schedule Preview: {describeCron(String(node.data.config.cron ?? '0 8 * * *'))}
+          </div>
+        )}
+
+        {/* Credential Reference */}
+        {def?.credentialProvider && (
+          <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
+            <label
+              htmlFor="inspector-credential"
+              className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]"
+            >
+              <KeyRound className="h-3.5 w-3.5" /> Credential Reference
+            </label>
+            <select
+              id="inspector-credential"
+              disabled={readOnly}
+              value={node.data.credentialId ?? ''}
+              onChange={(e) => onChangeCredential(node.id, e.target.value || undefined)}
+              className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs disabled:opacity-60"
+            >
+              <option value="">None selected</option>
+              {matchingCredentials.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.maskedPreview})
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Only the credential ID is referenced; secrets stay encrypted on the server.
+            </p>
+          </div>
+        )}
+
+        {/* Validation Errors */}
+        {!validation.success && (
+          <div className="space-y-1 rounded-md border border-rose-500/30 bg-rose-500/10 p-3">
+            <p className="text-[11px] font-medium text-rose-400">Configuration Errors</p>
+            {validation.errors.map((err) => (
+              <p key={err} className="text-[11px] text-rose-300">
+                • {err}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {/* Ports */}
+        {def && (
+          <div className="space-y-2 border-t border-[var(--border)] pt-3 text-[11px]">
+            <p className="font-medium text-[var(--text-muted)]">Ports</p>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] p-2">
+                <p className="font-medium">Inputs ({def.inputs.length})</p>
+                {def.inputs.length === 0 ? (
+                  <p className="text-[var(--text-muted)]">None</p>
+                ) : (
+                  def.inputs.map((p) => (
+                    <p key={p.id} className="text-[var(--text-muted)]">
+                      {p.label} ({p.dataType})
+                    </p>
+                  ))
+                )}
+              </div>
+              <div className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] p-2">
+                <p className="font-medium">Outputs ({def.outputs.length})</p>
+                {def.outputs.length === 0 ? (
+                  <p className="text-[var(--text-muted)]">None</p>
+                ) : (
+                  def.outputs.map((p) => (
+                    <p key={p.id} className="text-[var(--text-muted)]">
+                      {p.label} ({p.dataType})
+                    </p>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Footer Actions */}
+      {!readOnly && (
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] p-3">
+          <Button variant="outline" size="sm" onClick={() => onDuplicate(node.id)}>
+            <Copy className="h-3.5 w-3.5" /> Duplicate
+          </Button>
+          <Button variant="danger" size="sm" onClick={() => onDelete(node.id)}>
+            <Trash2 className="h-3.5 w-3.5" /> Delete
+          </Button>
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function DynamicField({
+  field,
+  value,
+  readOnly,
+  onChange,
+}: {
+  field: NodeFieldSchema;
+  value: unknown;
+  readOnly: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const fieldId = `field-${field.name}`;
+
+  if (field.type === 'boolean') {
+    return (
+      <label htmlFor={fieldId} className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-[var(--text-muted)]">{field.label}</span>
+        <input
+          id={fieldId}
+          type="checkbox"
+          disabled={readOnly}
+          checked={Boolean(value)}
+          onChange={(e) => onChange(e.target.checked)}
+          className="h-4 w-4 rounded border-[var(--border)] accent-violet-600"
+        />
+      </label>
+    );
+  }
+
+  if (field.type === 'select') {
+    return (
+      <div className="space-y-1.5">
+        <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-muted)]">
+          {field.label}
+        </label>
+        <select
+          id={fieldId}
+          disabled={readOnly}
+          value={String(value ?? field.options?.[0]?.value ?? '')}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs disabled:opacity-60"
+        >
+          {field.options?.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (field.type === 'textarea' || field.type === 'json') {
+    return (
+      <div className="space-y-1.5">
+        <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-muted)]">
+          {field.label}
+        </label>
+        <textarea
+          id={fieldId}
+          rows={3}
+          disabled={readOnly}
+          placeholder={field.placeholder}
+          value={String(value ?? '')}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2 font-mono text-[11px] focus:border-violet-500 focus:outline-none disabled:opacity-60"
+        />
+        {field.helperText && (
+          <p className="text-[11px] text-[var(--text-muted)]">{field.helperText}</p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-muted)]">
+        {field.label}
+      </label>
+      <input
+        id={fieldId}
+        type={field.type === 'number' ? 'number' : 'text'}
+        min={field.min}
+        max={field.max}
+        disabled={readOnly}
+        placeholder={field.placeholder}
+        value={String(value ?? '')}
+        onChange={(e) =>
+          onChange(field.type === 'number' ? Number(e.target.value) : e.target.value)
+        }
+        className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 text-xs focus:border-violet-500 focus:outline-none disabled:opacity-60"
+      />
+      {field.helperText && (
+        <p className="text-[11px] text-[var(--text-muted)]">{field.helperText}</p>
+      )}
+    </div>
+  );
+}

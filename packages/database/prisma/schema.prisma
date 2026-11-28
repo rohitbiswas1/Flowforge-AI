@@ -152,6 +152,9 @@ model Workflow {
   status           WorkflowStatus @default(DRAFT)
   privacyMode      Boolean        @default(false)
   currentVersionId String?        @db.Uuid
+  revision         Int            @default(1)
+  draftGraphJson   Json?
+  viewportJson     Json?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
