@@ -1,0 +1,358 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum NodeCategory {
+  TRIGGER
+  ACTION
+  LOGIC
+  OUTPUT
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  SKIPPED
+}
+
+enum IntegrationStatus {
+  CONNECTED
+  NOT_CONNECTED
+  COMING_SOON
+  CONFIGURATION_REQUIRED
+}
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String    @unique
+  name          String?
+  passwordHash  String?
+  emailVerified DateTime?
+  image         String?
+  timezone      String    @default("UTC")
+  uiPreferences Json      @default("{}")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts           Account[]
+  sessions           Session[]
+  workspaceMembers   WorkspaceMember[]
+  createdWorkflows   Workflow[]        @relation("WorkflowCreator")
+  workflowVersions   WorkflowVersion[]
+  triggeredRuns      Execution[]
+  createdCredentials Credential[]
+  auditLogs          AuditLog[]
+
+  @@index([email])
+}
+
+model Account {
+  id                String  @id @default(uuid()) @db.Uuid
+  userId            String  @db.Uuid
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(uuid()) @db.Uuid
+  sessionToken String   @unique
+  userId       String   @db.Uuid
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Workspace {
+  id         String   @id @default(uuid()) @db.Uuid
+  name       String
+  slug       String   @unique
+  isPersonal Boolean  @default(false)
+  settings   Json     @default("{}")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  members      WorkspaceMember[]
+  workflows    Workflow[]
+  executions   Execution[]
+  credentials  Credential[]
+  integrations Integration[]
+  schedules    Schedule[]
+  auditLogs    AuditLog[]
+
+  @@index([slug])
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid()) @db.Uuid
+  workspaceId String        @db.Uuid
+  userId      String        @db.Uuid
+  role        WorkspaceRole @default(EDITOR)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@index([workspaceId])
+}
+
+model Workflow {
+  id               String         @id @default(uuid()) @db.Uuid
+  workspaceId      String         @db.Uuid
+  createdById      String         @db.Uuid
+  name             String
+  description      String?        @db.Text
+  status           WorkflowStatus @default(DRAFT)
+  privacyMode      Boolean        @default(false)
+  currentVersionId String?        @db.Uuid
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  workspace  Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy  User              @relation("WorkflowCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  versions   WorkflowVersion[]
+  executions Execution[]
+  schedules  Schedule[]
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, updatedAt])
+}
+
+model WorkflowVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  workflowId  String   @db.Uuid
+  version     Int
+  graphJson   Json
+  changelog   String?
+  createdById String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  workflow    Workflow             @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  createdBy   User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  nodes       WorkflowNode[]
+  connections WorkflowConnection[]
+  executions  Execution[]
+
+  @@unique([workflowId, version])
+  @@index([workflowId])
+}
+
+model WorkflowNode {
+  id                String       @id @default(uuid()) @db.Uuid
+  workflowVersionId String       @db.Uuid
+  nodeKey           String
+  type              String
+  category          NodeCategory
+  label             String
+  positionX         Float
+  positionY         Float
+  config            Json         @default("{}")
+  credentialId      String?      @db.Uuid
+
+  workflowVersion WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  credential      Credential?     @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+
+  @@unique([workflowVersionId, nodeKey])
+  @@index([workflowVersionId])
+}
+
+model WorkflowConnection {
+  id                String  @id @default(uuid()) @db.Uuid
+  workflowVersionId String  @db.Uuid
+  edgeKey           String
+  sourceNodeKey     String
+  targetNodeKey     String
+  sourceHandle      String?
+  targetHandle      String?
+
+  workflowVersion WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowVersionId, edgeKey])
+  @@index([workflowVersionId])
+}
+
+model Execution {
+  id                String          @id @default(uuid()) @db.Uuid
+  workspaceId       String          @db.Uuid
+  workflowId        String          @db.Uuid
+  workflowVersionId String          @db.Uuid
+  triggeredById     String?         @db.Uuid
+  status            ExecutionStatus @default(PENDING)
+  triggerType       String          @default("manual")
+  startedAt         DateTime        @default(now())
+  finishedAt        DateTime?
+  durationMs        Int?
+  errorMessage      String?         @db.Text
+  metadata          Json?
+
+  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow        Workflow        @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowVersion WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  triggeredBy     User?           @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+  nodeExecutions  NodeExecution[]
+
+  @@index([workspaceId, startedAt])
+  @@index([workflowId, startedAt])
+  @@index([workspaceId, status])
+}
+
+model NodeExecution {
+  id          String          @id @default(uuid()) @db.Uuid
+  executionId String          @db.Uuid
+  nodeKey     String
+  nodeType    String
+  status      ExecutionStatus @default(PENDING)
+  startedAt   DateTime        @default(now())
+  finishedAt  DateTime?
+  durationMs  Int?
+  inputJson   Json?
+  outputJson  Json?
+  errorJson   Json?
+  attempt     Int             @default(1)
+
+  execution Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId])
+}
+
+model Credential {
+  id             String    @id @default(uuid()) @db.Uuid
+  workspaceId    String    @db.Uuid
+  createdById    String    @db.Uuid
+  name           String
+  provider       String
+  encryptedData  String    @db.Text
+  iv             String
+  authTag        String
+  maskedPreview  String
+  lastVerifiedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy     User           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  workflowNodes WorkflowNode[]
+  integrations  Integration[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, provider])
+}
+
+model Integration {
+  id            String            @id @default(uuid()) @db.Uuid
+  workspaceId   String            @db.Uuid
+  provider      String
+  name          String
+  status        IntegrationStatus @default(NOT_CONNECTED)
+  config        Json?
+  credentialId  String?           @db.Uuid
+  lastCheckedAt DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  workspace  Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  credential Credential? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, provider])
+  @@index([workspaceId])
+}
+
+model Schedule {
+  id             String    @id @default(uuid()) @db.Uuid
+  workspaceId    String    @db.Uuid
+  workflowId     String    @db.Uuid
+  cronExpression String
+  timezone       String    @default("UTC")
+  enabled        Boolean   @default(false)
+  nextRunAt      DateTime?
+  lastRunAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow  Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, enabled])
+  @@index([workflowId])
+}
+
+model Template {
+  id                   String   @id @default(uuid()) @db.Uuid
+  slug                 String   @unique
+  title                String
+  description          String   @db.Text
+  category             String
+  graphJson            Json
+  requiredIntegrations Json     @default("[]")
+  unimplementedNodes   Json     @default("[]")
+  isOfficial           Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([category])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String?  @db.Uuid
+  userId       String?  @db.Uuid
+  action       String
+  resourceType String
+  resourceId   String?
+  details      Json?
+  ipAddress    String?
+  createdAt    DateTime @default(now())
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([userId, createdAt])
+}

@@ -1,0 +1,166 @@
+'use client';
+
+import * as React from 'react';
+import { useSession } from 'next-auth/react';
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  isPersonal: boolean;
+  role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER';
+}
+
+export interface ToastItem {
+  id: string;
+  title: string;
+  tone?: 'default' | 'success' | 'error';
+}
+
+interface AppContextValue {
+  theme: 'dark' | 'light';
+  toggleTheme: () => void;
+  sidebarCollapsed: boolean;
+  toggleSidebar: () => void;
+  workspaces: WorkspaceSummary[];
+  activeWorkspace: WorkspaceSummary | null;
+  setActiveWorkspaceId: (id: string) => void;
+  refreshWorkspaces: () => Promise<void>;
+  loadingWorkspaces: boolean;
+  toast: (title: string, tone?: ToastItem['tone']) => void;
+}
+
+const AppContext = React.createContext<AppContextValue | null>(null);
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const { status } = useSession();
+  const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceIdState] = React.useState<string | null>(null);
+  const [loadingWorkspaces, setLoadingWorkspaces] = React.useState(false);
+  const [toasts, setToasts] = React.useState<ToastItem[]>([]);
+
+  React.useEffect(() => {
+    const savedTheme = localStorage.getItem('flowforge-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      setTheme(savedTheme);
+      document.documentElement.classList.toggle('dark', savedTheme === 'dark');
+    } else {
+      document.documentElement.classList.add('dark');
+    }
+
+    const savedSidebar = localStorage.getItem('flowforge-sidebar-collapsed');
+    if (savedSidebar === 'true') {
+      setSidebarCollapsed(true);
+    }
+  }, []);
+
+  const toast = React.useCallback((title: string, tone: ToastItem['tone'] = 'default') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { id, title, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3500);
+  }, []);
+
+  const toggleTheme = React.useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('flowforge-theme', next);
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      return next;
+    });
+  }, []);
+
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('flowforge-sidebar-collapsed', String(next));
+      return next;
+    });
+  }, []);
+
+  const setActiveWorkspaceId = React.useCallback((id: string) => {
+    setActiveWorkspaceIdState(id);
+    localStorage.setItem('flowforge-workspace-id', id);
+  }, []);
+
+  const refreshWorkspaces = React.useCallback(async () => {
+    if (status !== 'authenticated') return;
+    setLoadingWorkspaces(true);
+    try {
+      const res = await fetch('/api/backend/workspaces', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { workspaces: WorkspaceSummary[] };
+      setWorkspaces(data.workspaces);
+
+      const savedId = localStorage.getItem('flowforge-workspace-id');
+      const matched = data.workspaces.find((w) => w.id === savedId);
+      const fallback = data.workspaces[0] ?? null;
+      if (matched) {
+        setActiveWorkspaceIdState(matched.id);
+      } else if (fallback) {
+        setActiveWorkspaceIdState(fallback.id);
+        localStorage.setItem('flowforge-workspace-id', fallback.id);
+      }
+    } finally {
+      setLoadingWorkspaces(false);
+    }
+  }, [status]);
+
+  React.useEffect(() => {
+    if (status === 'authenticated') {
+      void refreshWorkspaces();
+    } else if (status === 'unauthenticated') {
+      setWorkspaces([]);
+      setActiveWorkspaceIdState(null);
+    }
+  }, [status, refreshWorkspaces]);
+
+  const activeWorkspace = React.useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+    [workspaces, activeWorkspaceId],
+  );
+
+  return (
+    <AppContext.Provider
+      value={{
+        theme,
+        toggleTheme,
+        sidebarCollapsed,
+        toggleSidebar,
+        workspaces,
+        activeWorkspace,
+        setActiveWorkspaceId,
+        refreshWorkspaces,
+        loadingWorkspaces,
+        toast,
+      }}
+    >
+      {children}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto rounded-md border px-3.5 py-2.5 text-xs font-medium shadow-lg ${
+              t.tone === 'error'
+                ? 'border-rose-500/40 bg-rose-950/90 text-rose-100'
+                : t.tone === 'success'
+                  ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-100'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)]'
+            }`}
+          >
+            {t.title}
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
+  );
+}
+
+export function useApp() {
+  const ctx = React.useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

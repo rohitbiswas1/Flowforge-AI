@@ -1,0 +1,71 @@
+import express, { type Express } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { APP_INFO } from '@flowforge/shared';
+import type { AppEnv } from './config/env.js';
+import { createAuthMiddleware } from './middleware/auth.js';
+import { errorHandler } from './middleware/error.js';
+import { createAuthRouter } from './routes/auth.js';
+import { createWorkspacesRouter } from './routes/workspaces.js';
+import { createWorkflowsRouter } from './routes/workflows.js';
+import { createTemplatesRouter } from './routes/templates.js';
+import { createCredentialsRouter } from './routes/credentials.js';
+import { createIntegrationsRouter } from './routes/integrations.js';
+import { createExecutionsRouter } from './routes/executions.js';
+import { createDashboardRouter } from './routes/dashboard.js';
+
+export function createApp(env: AppEnv): Express {
+  const app = express();
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.CORS_ORIGIN,
+      credentials: true,
+    }),
+  );
+  app.use(express.json({ limit: '1mb' }));
+
+  const globalLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: env.NODE_ENV === 'test' ? 2000 : 200,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.use('/api', globalLimiter);
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'flowforge-api',
+      version: APP_INFO.version,
+      timestamp: new Date().toISOString(),
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
+  });
+
+  app.get('/api/v1/info', (_req, res) => {
+    res.json({
+      name: APP_INFO.name,
+      tagline: APP_INFO.tagline,
+      version: APP_INFO.version,
+      environment: env.NODE_ENV,
+    });
+  });
+
+  const requireAuth = createAuthMiddleware(env.AUTH_SECRET);
+
+  app.use('/api/v1/auth', createAuthRouter(env.AUTH_SECRET, requireAuth));
+  app.use('/api/v1/workspaces', createWorkspacesRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/credentials', createCredentialsRouter(env.ENCRYPTION_KEY, requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/integrations', createIntegrationsRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/executions', createExecutionsRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/dashboard', createDashboardRouter(requireAuth));
+  app.use('/api/v1/templates', createTemplatesRouter(requireAuth));
+
+  app.use(errorHandler);
+
+  return app;
+}

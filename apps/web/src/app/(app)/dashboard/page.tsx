@@ -1,0 +1,282 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  Activity,
+  ArrowRight,
+  CheckCircle2,
+  Circle,
+  LayoutTemplate,
+  Plus,
+  Workflow,
+} from 'lucide-react';
+import { useApp } from '@/components/providers/app-provider';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+
+interface DashboardData {
+  stats: {
+    totalWorkflows: number;
+    activeWorkflows: number;
+    totalExecutions: number;
+    completedExecutions: number;
+    successRate: number | null;
+  };
+  recentWorkflows: Array<{
+    id: string;
+    name: string;
+    status: string;
+    updatedAt: string;
+    privacyMode: boolean;
+  }>;
+  recentExecutions: Array<{
+    id: string;
+    status: string;
+    startedAt: string;
+    durationMs: number | null;
+    workflow: { id: string; name: string };
+  }>;
+  quickTemplates: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    description: string;
+    category: string;
+  }>;
+  checklist: {
+    hasCreatedWorkflow: boolean;
+    hasAddedCredential: boolean;
+    hasRunExecution: boolean;
+  };
+}
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const { activeWorkspace, toast } = useApp();
+  const [data, setData] = React.useState<DashboardData | null>(null);
+  const [loading, setLoading] = React.useState(true);
+
+  const loadDashboard = React.useCallback(async () => {
+    if (!activeWorkspace) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/dashboard`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        setData((await res.json()) as DashboardData);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspace]);
+
+  React.useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  async function useQuickTemplate(templateId: string) {
+    if (!activeWorkspace) return;
+    const res = await fetch(
+      `/api/backend/templates/workspaces/${activeWorkspace.id}/use/${templateId}`,
+      { method: 'POST' },
+    );
+    if (!res.ok) {
+      toast('Failed to create workflow from template', 'error');
+      return;
+    }
+    const body = (await res.json()) as { workflow: { id: string } };
+    toast('Draft workflow created from template', 'success');
+    router.push(`/workflows/${body.workflow.id}/editor`);
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+          <p className="text-xs text-[var(--text-muted)]">
+            Workspace summary for {activeWorkspace?.name ?? '...'}
+          </p>
+        </div>
+        <Link href="/workflows">
+          <Button variant="outline" size="sm">
+            Manage workflows <ArrowRight className="h-3.5 w-3.5" />
+          </Button>
+        </Link>
+      </div>
+
+      {/* Metrics */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[
+          { label: 'Total Workflows', value: data?.stats.totalWorkflows ?? 0 },
+          { label: 'Active Workflows', value: data?.stats.activeWorkflows ?? 0 },
+          { label: 'Total Executions', value: data?.stats.totalExecutions ?? 0 },
+          {
+            label: 'Success Rate',
+            value:
+              data?.stats.successRate !== null && data?.stats.successRate !== undefined
+                ? `${data.stats.successRate}%`
+                : 'No runs yet',
+          },
+        ].map((stat) => (
+          <Card key={stat.label} className="p-4">
+            <p className="text-xs text-[var(--text-muted)]">{stat.label}</p>
+            {loading ? (
+              <Skeleton className="mt-2 h-7 w-20" />
+            ) : (
+              <p className="mt-1 text-2xl font-semibold tracking-tight">{stat.value}</p>
+            )}
+          </Card>
+        ))}
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Recent Workflows */}
+        <Card className="p-5 lg:col-span-2">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-medium">Recent Workflows</h2>
+            <Link href="/workflows" className="text-xs text-violet-400 hover:underline">
+              View all
+            </Link>
+          </div>
+          {loading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : data && data.recentWorkflows.length > 0 ? (
+            <div className="divide-y divide-[var(--border)]">
+              {data.recentWorkflows.map((wf) => (
+                <Link
+                  key={wf.id}
+                  href={`/workflows/${wf.id}/editor`}
+                  className="flex items-center justify-between py-3 hover:opacity-85"
+                >
+                  <div>
+                    <p className="text-xs font-medium">{wf.name}</p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Updated {new Date(wf.updatedAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {wf.privacyMode && <Badge tone="violet">Privacy</Badge>}
+                    <Badge tone={wf.status === 'ACTIVE' ? 'emerald' : 'neutral'}>{wf.status}</Badge>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Workflow className="h-4 w-4" />}
+              title="No workflows yet"
+              description="Create a blank draft or start from a template."
+              action={
+                <Link href="/templates">
+                  <Button size="sm" variant="outline">
+                    <Plus className="h-3.5 w-3.5" /> Browse templates
+                  </Button>
+                </Link>
+              }
+            />
+          )}
+        </Card>
+
+        {/* Getting Started Checklist */}
+        <Card className="p-5">
+          <h2 className="mb-4 text-sm font-medium">Getting Started</h2>
+          <div className="space-y-3 text-xs">
+            {[
+              {
+                done: data?.checklist.hasCreatedWorkflow ?? false,
+                label: 'Create your first workflow',
+                href: '/workflows',
+              },
+              {
+                done: data?.checklist.hasAddedCredential ?? false,
+                label: 'Add an encrypted credential',
+                href: '/credentials',
+              },
+              {
+                done: data?.checklist.hasRunExecution ?? false,
+                label: 'Run a workflow (Phase 4 engine)',
+                href: '/executions',
+              },
+            ].map((item) => (
+              <Link
+                key={item.label}
+                href={item.href}
+                className="flex items-center gap-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2.5 hover:border-violet-500/40"
+              >
+                {item.done ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <span className={item.done ? 'line-through text-[var(--text-muted)]' : ''}>
+                  {item.label}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      {/* Recent Executions & Quick-Start Templates */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-medium">Recent Executions</h2>
+            <Link href="/executions" className="text-xs text-violet-400 hover:underline">
+              History
+            </Link>
+          </div>
+          {data && data.recentExecutions.length > 0 ? (
+            <div className="divide-y divide-[var(--border)]">
+              {data.recentExecutions.map((ex) => (
+                <div key={ex.id} className="flex items-center justify-between py-2.5 text-xs">
+                  <span>{ex.workflow.name}</span>
+                  <Badge>{ex.status}</Badge>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Activity className="h-4 w-4" />}
+              title="No executions recorded"
+              description="Execution history will populate once workflows run in Phase 4."
+            />
+          )}
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-medium">Quick-Start Templates</h2>
+            <Link href="/templates" className="text-xs text-violet-400 hover:underline">
+              All templates
+            </Link>
+          </div>
+          <div className="space-y-2.5">
+            {(data?.quickTemplates ?? []).map((tpl) => (
+              <div
+                key={tpl.id}
+                className="flex items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium">{tpl.title}</p>
+                  <p className="truncate text-[11px] text-[var(--text-muted)]">{tpl.category}</p>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => useQuickTemplate(tpl.id)}>
+                  <LayoutTemplate className="h-3.5 w-3.5" /> Use
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}

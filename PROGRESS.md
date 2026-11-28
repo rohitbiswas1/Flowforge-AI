@@ -1,0 +1,45 @@
+# FlowForge AI — Development Progress
+
+## Phase 1: Research, Architecture & Project Initialization
+- [x] Inspect workspace and development environment
+- [x] Research existing automation platforms (n8n, Zapier, Make) and create `docs/RESEARCH.md`
+- [x] Design system architecture and create `docs/ARCHITECTURE.md`
+- [x] Create root `LICENSE` (MIT), `.env.example`, and `PROGRESS.md`
+- [x] Initialize npm workspaces monorepo (`packages/shared`, `apps/api`, `apps/web`)
+- [x] Configure TypeScript, ESLint, Prettier, and Docker Compose
+- [x] Implement initial application foundation (`shared`, `api` health + config, `web` Next.js shell)
+- [x] Verify lint, typecheck, build, and local startup
+
+## Phase 2: Dashboard, Authentication & Database
+- [x] Prisma schema for all core models + migrations + seed data
+- [x] Auth.js authentication & workspace isolation
+- [x] Dashboard shell, collapsible sidebar, dark/light theme, command palette, core pages
+
+## Phase 3: Visual Workflow Editor
+- [ ] React Flow infinite canvas, mini-map, zoom/pan, drag-and-drop nodes
+- [ ] Node search, config panel, undo/redo, copy/paste, auto-save, JSON import/export, shortcuts
+
+## Phase 4: Custom Workflow Execution Engine
+- [ ] Topological sort, cycle detection, dependency resolution, branching
+- [ ] Timeouts, exponential backoff retries, cancellation, SSE live indicators, BullMQ + Redis
+- [ ] Initial 12 nodes (Triggers, Actions, Logic, Outputs)
+
+## Phase 5: AI Workflow Generation
+- [ ] Gemini API integration with configurable model selection
+- [ ] Natural language to validated workflow JSON (English, Hindi, Bengali)
+- [ ] Missing credential/parameter prompts & safe review before activation
+
+## Phase 6: External Integrations
+- [ ] Modular integration registry (Generic REST API, GitHub, Google Sheets, Gmail, Telegram)
+
+## Phase 7: Workflow Doctor & Simulation
+- [ ] Workflow Simulator (dry-run with mock data)
+- [ ] AI Workflow Doctor, Cost Estimator, Workflow Explainer, Automation Advisor, Privacy Mode
+
+## Phase 8: Security, Testing & Optimization
+- [ ] AES-256-GCM credential encryption, SSRF guard, rate limiting, secret redaction, audit logs
+- [ ] Vitest unit/integration tests & Playwright E2E tests
+
+## Phase 9: Deployment & Documentation
+- [ ] Docker Compose production config, GitHub Actions CI/CD, Vercel & worker deployment configs
+- [ ] Complete documentation suite (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `API.md`, `NODE_DEVELOPMENT.md`, `ROADMAP.md`, `DEPLOYMENT.md`)
