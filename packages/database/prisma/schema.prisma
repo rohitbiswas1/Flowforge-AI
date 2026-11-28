@@ -285,18 +285,26 @@ model NodeExecution {
 }
 
 model Credential {
-  id             String    @id @default(uuid()) @db.Uuid
-  workspaceId    String    @db.Uuid
-  createdById    String    @db.Uuid
-  name           String
-  provider       String
-  encryptedData  String    @db.Text
-  iv             String
-  authTag        String
-  maskedPreview  String
-  lastVerifiedAt DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id                String    @id @default(uuid()) @db.Uuid
+  workspaceId       String    @db.Uuid
+  createdById       String    @db.Uuid
+  name              String
+  provider          String
+  authType          String    @default("api_key")
+  encryptedData     String    @db.Text
+  iv                String
+  authTag           String
+  maskedPreview     String
+  healthStatus      String    @default("UNKNOWN")
+  lastError         String?   @db.Text
+  scopes            String[]  @default([])
+  accountEmail      String?
+  accountName       String?
+  externalAccountId String?
+  tokenExpiresAt    DateTime?
+  lastVerifiedAt    DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   createdBy     User           @relation(fields: [createdById], references: [id], onDelete: Restrict)
@@ -305,6 +313,23 @@ model Credential {
 
   @@unique([workspaceId, name])
   @@index([workspaceId, provider])
+}
+
+model OAuthState {
+  id           String    @id @default(uuid()) @db.Uuid
+  state        String    @unique
+  provider     String
+  workspaceId  String    @db.Uuid
+  userId       String    @db.Uuid
+  codeVerifier String
+  scopes       String[]  @default([])
+  redirectTo   String?
+  expiresAt    DateTime
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([workspaceId, provider])
+  @@index([expiresAt])
 }
 
 model Integration {

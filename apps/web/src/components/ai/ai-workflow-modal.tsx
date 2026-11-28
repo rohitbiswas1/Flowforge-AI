@@ -90,7 +90,7 @@ export function AiWorkflowModal({
 }) {
   const { activeWorkspace, toast } = useApp();
   const [prompt, setPrompt] = React.useState('');
-  const [model, setModel] = React.useState('gemini-2.5-flash');
+  const [model, setModel] = React.useState('gemini-flash-lite-latest');
   const [credentialId, setCredentialId] = React.useState('');
   const [statusInfo, setStatusInfo] = React.useState<AiStatusResponse | null>(null);
   const [generating, setGenerating] = React.useState(false);
@@ -108,7 +108,7 @@ export function AiWorkflowModal({
       .then((d: AiStatusResponse | null) => {
         if (d) {
           setStatusInfo(d);
-          setModel(d.defaultModel || 'gemini-2.5-flash');
+          setModel(d.defaultModel || 'gemini-flash-lite-latest');
         }
       })
       .catch(() => {});
@@ -172,8 +172,8 @@ export function AiWorkflowModal({
       setProposal(null);
       setPrompt('');
       onClose();
-    } catch {
-      toast('Failed to apply workflow proposal', 'error');
+    } catch (err) {
+      toast((err as Error)?.message || 'Failed to apply workflow proposal', 'error');
     } finally {
       setApplying(false);
     }
@@ -247,7 +247,7 @@ export function AiWorkflowModal({
                 onChange={(e) => setModel(e.target.value)}
                 className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
               >
-                {(statusInfo?.suggestedModels ?? ['gemini-2.5-flash', 'gemini-2.5-pro']).map((m) => (
+                {(statusInfo?.suggestedModels ?? ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']).map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>

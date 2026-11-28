@@ -75,7 +75,15 @@ export const UpdateWorkflowSchema = z.object({
 export const CreateCredentialSchema = z.object({
   name: z.string().trim().min(1, 'Credential name is required').max(100),
   provider: z.string().trim().min(1).max(60),
-  secret: z.string().min(1, 'Secret value is required').max(4096),
+  authType: z.string().trim().min(1).max(40).optional(),
+  secret: z.string().min(1, 'Secret value is required').max(8192),
+  scopes: z.array(z.string()).optional(),
+});
+
+export const UpdateCredentialSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  authType: z.string().trim().min(1).max(40).optional(),
+  secret: z.string().min(1).max(8192).optional(),
 });
 
 // --- Integration Catalog ---
@@ -234,3 +242,6 @@ export * from './nodes.js';
 export * from './validation.js';
 export * from './portable.js';
 export * from './ai.js';
+export * from './integrations/types.js';
+export * from './integrations/registry.js';
+export * from './integrations/nodes.js';

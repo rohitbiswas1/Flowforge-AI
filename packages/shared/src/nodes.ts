@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NodeCategory } from './schemas.js';
+import { INTEGRATION_NODE_DEFINITIONS } from './integrations/nodes.js';
 
 export type PortDataType = 'any' | 'json' | 'boolean' | 'text' | 'array';
 
@@ -71,11 +72,16 @@ export const WebhookTriggerConfigSchema = z.object({
 export const HttpRequestConfigSchema = z.object({
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
   url: z.string().trim().url('A valid http/https URL is required').default('https://api.example.com/data'),
+  authType: z.enum(['none', 'credential', 'api_key', 'bearer_token', 'basic_auth']).default('none'),
+  apiKeyHeader: z.string().trim().max(80).default('X-API-Key'),
   queryParamsJson: z.string().max(4000).default('{}'),
   headersJson: z.string().max(4000).default('{}'),
   bodyJson: z.string().max(20000).default(''),
   timeoutMs: z.coerce.number().int().min(500).max(60000).default(10000),
   retries: z.coerce.number().int().min(0).max(5).default(2),
+  paginate: z.coerce.boolean().default(false),
+  maxPages: z.coerce.number().int().min(1).max(10).default(3),
+  nextCursorPath: z.string().trim().max(120).default(''),
 });
 
 export const DataTransformConfigSchema = z.object({
@@ -245,11 +251,16 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     defaultConfig: {
       method: 'GET',
       url: 'https://api.example.com/data',
+      authType: 'none',
+      apiKeyHeader: 'X-API-Key',
       queryParamsJson: '{}',
       headersJson: '{}',
       bodyJson: '',
       timeoutMs: 10000,
       retries: 2,
+      paginate: false,
+      maxPages: 3,
+      nextCursorPath: '',
     },
     fields: [
       {
@@ -265,11 +276,27 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
       { name: 'url', label: 'Target URL', type: 'text', placeholder: 'https://api.example.com/v1', required: true },
+      {
+        name: 'authType',
+        label: 'Auth Mode',
+        type: 'select',
+        options: [
+          { label: 'None / Use Credential Default', value: 'none' },
+          { label: 'Use Selected Credential', value: 'credential' },
+          { label: 'Bearer Token (Credential)', value: 'bearer_token' },
+          { label: 'API Key Header (Credential)', value: 'api_key' },
+          { label: 'Basic Auth (Credential)', value: 'basic_auth' },
+        ],
+      },
+      { name: 'apiKeyHeader', label: 'API Key Header', type: 'text', placeholder: 'X-API-Key' },
       { name: 'queryParamsJson', label: 'Query Params (JSON)', type: 'json' },
       { name: 'headersJson', label: 'Headers (JSON)', type: 'json' },
       { name: 'bodyJson', label: 'Request Body (JSON)', type: 'json' },
       { name: 'timeoutMs', label: 'Timeout (ms)', type: 'number', min: 500, max: 60000 },
       { name: 'retries', label: 'Max Retries', type: 'number', min: 0, max: 5 },
+      { name: 'paginate', label: 'Enable Pagination', type: 'boolean' },
+      { name: 'maxPages', label: 'Max Pages', type: 'number', min: 1, max: 10 },
+      { name: 'nextCursorPath', label: 'Next Cursor / URL Path', type: 'text', placeholder: 'next' },
     ],
     executionAvailable: true,
     schemaVersion: 1,
@@ -518,6 +545,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     executionAvailable: true,
     schemaVersion: 1,
   },
+  ...INTEGRATION_NODE_DEFINITIONS,
 ];
 
 export const NODE_REGISTRY: Record<string, NodeDefinition> = Object.fromEntries(

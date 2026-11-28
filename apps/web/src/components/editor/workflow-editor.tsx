@@ -1114,7 +1114,10 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             <Controls className="!border !border-[var(--border)] !bg-[var(--surface)]" />
             {showMiniMap && (
               <MiniMap
-                className="!border !border-[var(--border)] !bg-[var(--surface)]"
+                pannable
+                zoomable
+                style={{ width: 148, height: 96 }}
+                className="!bottom-3 !right-3 !border !border-[var(--border)] !bg-[var(--surface)]/90 !shadow-md"
                 nodeColor="#8b5cf6"
               />
             )}
@@ -1423,6 +1426,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             setWorkflowDesc(proposal.graph.description);
           }
           applyGraphToCanvas(proposal.graph.nodes, proposal.graph.edges, true);
+          setTimeout(() => reactFlow.fitView({ duration: 250, padding: 0.2 }), 50);
           toast('AI workflow proposal applied to canvas (draft)', 'success');
         }}
       />

@@ -20,7 +20,7 @@ import {
 
 const ApproveDraftSchema = z.object({
   graph: WorkflowGraphSchema,
-  promptSummary: z.string().max(200).optional(),
+  promptSummary: z.string().max(2000).optional(),
 });
 
 export function createAiRouter(
@@ -97,7 +97,15 @@ export function createAiRouter(
         configured: serverConfigured || wsGeminiCreds.length > 0,
         serverKeyConfigured: serverConfigured,
         defaultModel: env.GEMINI_DEFAULT_MODEL,
-        suggestedModels: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+        suggestedModels: Array.from(
+          new Set([
+            env.GEMINI_DEFAULT_MODEL,
+            'gemini-flash-lite-latest',
+            'gemini-3.5-flash-lite',
+            'gemini-3.1-flash-lite',
+            'gemini-3.8-flash',
+          ]),
+        ),
         workspaceGeminiCredentials: wsGeminiCreds,
       });
     } catch (err) {

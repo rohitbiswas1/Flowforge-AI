@@ -9,9 +9,13 @@ import {
   Database,
   Filter,
   GitFork,
+  Github,
   Globe,
   Hourglass,
+  Mail,
   Play,
+  Send,
+  Sheet,
   Shuffle,
   Sparkles,
   Terminal,
@@ -88,6 +92,14 @@ function renderIcon(iconName: string) {
       return <Terminal className={cls} />;
     case 'Database':
       return <Database className={cls} />;
+    case 'Github':
+      return <Github className={cls} />;
+    case 'Sheet':
+      return <Sheet className={cls} />;
+    case 'Mail':
+      return <Mail className={cls} />;
+    case 'Send':
+      return <Send className={cls} />;
     default:
       return <Globe className={cls} />;
   }

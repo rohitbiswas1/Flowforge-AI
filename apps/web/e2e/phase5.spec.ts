@@ -50,10 +50,12 @@ test.describe('FlowForge AI Phase 5 AI Generator E2E', () => {
     await page.getByRole('button', { name: /Bengali/i }).click();
     await expect(page.getByText('Language: Bengali (বাংলা)')).toBeVisible();
 
-    // Submit when GEMINI_API_KEY is unconfigured -> should show friendly error, no 500
+    // Submit -> either shows friendly unconfigured error or generates a validated workflow when GEMINI_API_KEY is set
     await page.getByRole('button', { name: 'Generate', exact: true }).click();
-    await expect(page.getByText(/Gemini API key is not configured/i).last()).toBeVisible({
-      timeout: 10000,
+    await expect(
+      page.getByText(/Gemini API key is not configured|Validated/i).last(),
+    ).toBeVisible({
+      timeout: 15000,
     });
 
     expect(server500Errors).toEqual([]);

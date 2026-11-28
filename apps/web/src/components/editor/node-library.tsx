@@ -106,7 +106,10 @@ export function NodeLibrary({
         )}
 
         {CATEGORY_ORDER.map((cat) => {
-          const items = filtered.filter((n) => n.category === cat.key);
+          const items =
+            cat.key === 'action'
+              ? filtered.filter((n) => n.category === cat.key && !n.credentialProvider)
+              : filtered.filter((n) => n.category === cat.key);
           if (items.length === 0) return null;
           return (
             <div key={cat.key} className="space-y-1.5">
@@ -118,6 +121,34 @@ export function NodeLibrary({
                   key={def.type}
                   def={def}
                   dot={cat.dot}
+                  readOnly={readOnly}
+                  onAdd={onAddNode}
+                />
+              ))}
+            </div>
+          );
+        })}
+
+        {(['http_api', 'github', 'google_sheets', 'gmail', 'telegram'] as const).map((provider) => {
+          const items = filtered.filter((n) => n.credentialProvider === provider);
+          if (items.length === 0) return null;
+          const labels: Record<string, string> = {
+            http_api: 'REST API',
+            github: 'GitHub',
+            google_sheets: 'Google Sheets',
+            gmail: 'Gmail',
+            telegram: 'Telegram',
+          };
+          return (
+            <div key={provider} className="space-y-1.5">
+              <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-violet-400">
+                {labels[provider]}
+              </p>
+              {items.map((def) => (
+                <NodeLibraryItem
+                  key={def.type}
+                  def={def}
+                  dot="bg-violet-400"
                   readOnly={readOnly}
                   onAdd={onAddNode}
                 />

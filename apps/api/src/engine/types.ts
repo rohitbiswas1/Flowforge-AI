@@ -93,6 +93,7 @@ export interface NodeExecutorResult {
   output: unknown;
   activeOutputPorts?: string[];
   metadata?: Record<string, unknown>;
+  logs?: NodeLogEntry[];
 }
 
 export type NodeExecutor = (args: {

@@ -1,0 +1,349 @@
+import {
+  GoogleSheetsAppendRowsConfigSchema,
+  GoogleSheetsCreateSpreadsheetConfigSchema,
+  GoogleSheetsFindRowsConfigSchema,
+  GoogleSheetsGetRowsConfigSchema,
+  GoogleSheetsUpdateRowsConfigSchema,
+} from '@flowforge/shared';
+import { safeExternalRequest, ProviderApiError } from '../http-client.js';
+import type { CredentialVerificationResult } from '../types.js';
+import type { NodeExecutionContext, NodeExecutorResult } from '../../engine/types.js';
+import { resolveExpressionValue, resolveTemplateString, type ExpressionScope } from '../../engine/expressions.js';
+import { PermanentNodeError, RetryableNodeError } from '../../engine/executors.js';
+import { redactSecrets } from '../../engine/redact.js';
+
+export function extractSpreadsheetId(idOrUrl: string): string {
+  const trimmed = idOrUrl.trim();
+  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (match?.[1]) return match[1];
+  return trimmed;
+}
+
+export function sanitizeSheetCell(value: unknown, escapeFormulaInjection: boolean): string | number | boolean {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  const str = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  if (escapeFormulaInjection && /^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+function normalizeRowsTo2DArray(
+  rawValues: unknown,
+  escapeFormulaInjection: boolean,
+): Array<Array<string | number | boolean>> {
+  if (!Array.isArray(rawValues)) {
+    if (rawValues && typeof rawValues === 'object') {
+      const vals = Object.values(rawValues as Record<string, unknown>);
+      return [vals.map((v) => sanitizeSheetCell(v, escapeFormulaInjection))];
+    }
+    throw new PermanentNodeError('Google Sheets values must be a JSON array of rows or objects.');
+  }
+  if (rawValues.length === 0) return [];
+  if (Array.isArray(rawValues[0])) {
+    return (rawValues as unknown[][]).map((row) =>
+      row.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection)),
+    );
+  }
+  if (typeof rawValues[0] === 'object' && rawValues[0] !== null) {
+    const keys = Object.keys(rawValues[0] as Record<string, unknown>);
+    return (rawValues as Array<Record<string, unknown>>).map((obj) =>
+      keys.map((k) => sanitizeSheetCell(obj[k], escapeFormulaInjection)),
+    );
+  }
+  return [rawValues.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection))];
+}
+
+function mapSheetsError(status: number, body: unknown, secrets: string[]): Error {
+  const errObj =
+    typeof body === 'object' && body !== null && 'error' in body
+      ? (body as { error?: { message?: string } }).error
+      : undefined;
+  const msg = String(redactSecrets(errObj?.message || `Google Sheets API HTTP ${status}`, secrets));
+
+  if (status === 401) {
+    return new PermanentNodeError(`Google Sheets authentication expired or invalid (401): ${msg}`);
+  }
+  if (status === 403) {
+    return new PermanentNodeError(`Google Sheets insufficient permissions (403): ${msg}`);
+  }
+  if (status === 404) {
+    return new PermanentNodeError(`Spreadsheet not found (404): ${msg}`);
+  }
+  if (status === 400) {
+    return new PermanentNodeError(`Invalid Google Sheets range or request (400): ${msg}`);
+  }
+  if (status === 429 || status >= 500) {
+    return new RetryableNodeError(`Google Sheets temporary error (${status}): ${msg}`);
+  }
+  return new PermanentNodeError(`Google Sheets error (${status}): ${msg}`);
+}
+
+export async function verifyGoogleOAuthCredential(
+  accessToken: string,
+  requiredScopeSubstring: string,
+  scopes: string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<CredentialVerificationResult> {
+  if (!accessToken) {
+    return { healthy: false, healthStatus: 'INVALID', error: 'Access token is missing.' };
+  }
+
+  try {
+    const res = await safeExternalRequest({
+      method: 'GET',
+      url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      maxRetries: 1,
+      secretsToRedact: [accessToken],
+      fetchFn,
+    });
+
+    if (res.status === 401) {
+      return { healthy: false, healthStatus: 'EXPIRED', error: 'Google access token expired or revoked.' };
+    }
+    if (res.status >= 400) {
+      return { healthy: false, healthStatus: 'INVALID', error: `Google userinfo returned HTTP ${res.status}.` };
+    }
+
+    const user = (res.json ?? {}) as { email?: string; name?: string; sub?: string };
+    const hasScope =
+      scopes.length === 0 || scopes.some((s) => s.includes(requiredScopeSubstring));
+
+    if (!hasScope) {
+      return {
+        healthy: false,
+        healthStatus: 'INSUFFICIENT_SCOPES',
+        accountEmail: user.email,
+        accountName: user.name,
+        externalAccountId: user.sub,
+        scopes,
+        error: `Missing required Google scope containing "${requiredScopeSubstring}".`,
+      };
+    }
+
+    return {
+      healthy: true,
+      healthStatus: 'HEALTHY',
+      accountEmail: user.email,
+      accountName: user.name,
+      externalAccountId: user.sub,
+      scopes,
+    };
+  } catch (err) {
+    const msg = err instanceof ProviderApiError ? err.message : (err as Error).message;
+    return { healthy: false, healthStatus: 'INVALID', error: String(redactSecrets(msg, [accessToken])) };
+  }
+}
+
+export async function executeGoogleSheetsNode(
+  nodeType: string,
+  rawConfig: Record<string, unknown>,
+  scope: ExpressionScope,
+  context: NodeExecutionContext,
+  accessToken: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<NodeExecutorResult> {
+  const secrets = [accessToken];
+
+  async function callSheets(
+    url: string,
+    method = 'GET',
+    body?: unknown,
+    isWriteOperation = false,
+  ): Promise<Record<string, unknown>> {
+    try {
+      const res = await safeExternalRequest({
+        method,
+        url,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        timeoutMs: 15000,
+        isWriteOperation,
+        signal: context.signal,
+        secretsToRedact: secrets,
+        fetchFn,
+      });
+
+      if (res.status >= 400) {
+        throw mapSheetsError(res.status, res.json ?? res.text, secrets);
+      }
+      return (res.json ?? {}) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof PermanentNodeError || err instanceof RetryableNodeError) throw err;
+      if (err instanceof ProviderApiError) {
+        if (err.retryable) throw new RetryableNodeError(err.message);
+        throw new PermanentNodeError(err.message);
+      }
+      throw new PermanentNodeError(String(redactSecrets((err as Error).message, secrets)));
+    }
+  }
+
+  switch (nodeType) {
+    case 'google_sheets_get_rows': {
+      const cfg = GoogleSheetsGetRowsConfigSchema.parse(rawConfig);
+      const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
+      if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
+      const range = resolveTemplateString(cfg.range, scope).trim();
+      const data = await callSheets(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+      );
+      const rawRows = (Array.isArray(data.values) ? data.values : []) as string[][];
+      const limited = rawRows.slice(0, cfg.maxRows + (cfg.headerRow ? 1 : 0));
+
+      if (cfg.headerRow && limited.length > 0) {
+        const headers = limited[0]!.map((h, idx) => String(h || `col_${idx + 1}`));
+        const rows = limited.slice(1).map((r) => {
+          const obj: Record<string, unknown> = {};
+          headers.forEach((h, idx) => {
+            obj[h] = r[idx] ?? '';
+          });
+          return obj;
+        });
+        return {
+          output: { headers, rows, count: rows.length },
+          logs: [{ level: 'info', message: `Read ${rows.length} rows from Google Sheets`, timestamp: new Date().toISOString() }],
+        };
+      }
+
+      return {
+        output: { rows: limited, count: limited.length },
+        logs: [{ level: 'info', message: `Read ${limited.length} rows from Google Sheets`, timestamp: new Date().toISOString() }],
+      };
+    }
+
+    case 'google_sheets_append_rows': {
+      const cfg = GoogleSheetsAppendRowsConfigSchema.parse(rawConfig);
+      const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
+      if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
+      const range = resolveTemplateString(cfg.range, scope).trim();
+      const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
+      const parsedValues =
+        typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
+      let rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);
+
+      // Optional duplicate prevention against existing rows in range
+      if (cfg.dedupeKeyField.trim() && Array.isArray(parsedValues)) {
+        const existingData = await callSheets(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+        );
+        const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
+        const existingKeys = new Set(existingRows.flat().map((v) => String(v)));
+        rows = (parsedValues as Array<Record<string, unknown>>)
+          .filter((item) => !existingKeys.has(String(item[cfg.dedupeKeyField] ?? '')))
+          .map((item) =>
+            Object.values(item).map((v) => sanitizeSheetCell(v, cfg.escapeFormulaInjection)),
+          );
+      }
+
+      if (rows.length === 0) {
+        return {
+          output: { updatedRange: range, updatedRows: 0, skippedDuplicates: true },
+          logs: [{ level: 'info', message: 'No new rows to append (all skipped or empty)', timestamp: new Date().toISOString() }],
+        };
+      }
+
+      const result = await callSheets(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=${cfg.valueInputOption}&insertDataOption=INSERT_ROWS`,
+        'POST',
+        { values: rows },
+        true,
+      );
+      const updates = (result.updates ?? {}) as { updatedRange?: string; updatedRows?: number };
+      return {
+        output: {
+          updatedRange: updates.updatedRange ?? range,
+          updatedRows: updates.updatedRows ?? rows.length,
+        },
+        logs: [{ level: 'info', message: `Appended ${updates.updatedRows ?? rows.length} rows to Google Sheets`, timestamp: new Date().toISOString() }],
+      };
+    }
+
+    case 'google_sheets_update_rows': {
+      const cfg = GoogleSheetsUpdateRowsConfigSchema.parse(rawConfig);
+      const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
+      if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
+      const range = resolveTemplateString(cfg.range, scope).trim();
+      const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
+      const parsedValues =
+        typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
+      const rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);
+
+      const result = await callSheets(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=${cfg.valueInputOption}`,
+        'PUT',
+        { values: rows },
+        true,
+      );
+      return {
+        output: {
+          updatedRange: result.updatedRange ?? range,
+          updatedRows: result.updatedRows ?? rows.length,
+          updatedCells: result.updatedCells ?? 0,
+        },
+        logs: [{ level: 'info', message: `Updated ${String(result.updatedRows ?? rows.length)} rows in Google Sheets`, timestamp: new Date().toISOString() }],
+      };
+    }
+
+    case 'google_sheets_find_rows': {
+      const cfg = GoogleSheetsFindRowsConfigSchema.parse(rawConfig);
+      const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
+      if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
+      const range = resolveTemplateString(cfg.range, scope).trim();
+      const matchValue = resolveTemplateString(cfg.matchValue, scope);
+      const data = await callSheets(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+      );
+      const rawRows = (Array.isArray(data.values) ? data.values : []) as string[][];
+      if (rawRows.length < 2) {
+        return { output: { matches: [], count: 0 }, logs: [] };
+      }
+      const headers = rawRows[0]!.map((h, idx) => String(h || `col_${idx + 1}`));
+      const matches = rawRows
+        .slice(1)
+        .map((r, index) => {
+          const obj: Record<string, unknown> = { __rowNumber: index + 2 };
+          headers.forEach((h, idx) => {
+            obj[h] = r[idx] ?? '';
+          });
+          return obj;
+        })
+        .filter((row) => String(row[cfg.matchColumn] ?? '') === matchValue);
+
+      return {
+        output: { matches, count: matches.length },
+        logs: [{ level: 'info', message: `Found ${matches.length} matching rows in Google Sheets`, timestamp: new Date().toISOString() }],
+      };
+    }
+
+    case 'google_sheets_create_spreadsheet': {
+      const cfg = GoogleSheetsCreateSpreadsheetConfigSchema.parse(rawConfig);
+      const title = resolveTemplateString(cfg.title, scope).trim();
+      const sheetTitle = resolveTemplateString(cfg.sheetTitle, scope).trim();
+      const result = await callSheets(
+        'https://sheets.googleapis.com/v4/spreadsheets',
+        'POST',
+        {
+          properties: { title },
+          sheets: [{ properties: { title: sheetTitle } }],
+        },
+        true,
+      );
+      return {
+        output: {
+          spreadsheetId: result.spreadsheetId,
+          spreadsheetUrl: result.spreadsheetUrl,
+          title,
+        },
+        logs: [{ level: 'info', message: `Created Google Spreadsheet "${title}"`, timestamp: new Date().toISOString() }],
+      };
+    }
+
+    default:
+      throw new PermanentNodeError(`Unsupported Google Sheets node type "${nodeType}".`);
+  }
+}

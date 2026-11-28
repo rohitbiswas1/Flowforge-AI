@@ -36,7 +36,10 @@ export function classifyGeminiError(err: unknown): ApiError {
   if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
     return new ApiError(429, 'GEMINI_QUOTA_EXCEEDED', 'Gemini API quota or rate limit exceeded. Please try again shortly.');
   }
-  if (lower.includes('404') || lower.includes('not found') || lower.includes('not supported')) {
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('overloaded')) {
+    return new ApiError(503, 'GEMINI_OVERLOADED', 'The selected Gemini model is currently experiencing high demand. Please retry shortly.');
+  }
+  if (lower.includes('404') || lower.includes('not found') || lower.includes('not supported') || lower.includes('no longer available')) {
     return new ApiError(400, 'GEMINI_MODEL_UNAVAILABLE', 'Selected Gemini model is unavailable or unsupported.');
   }
   if (lower.includes('timeout') || lower.includes('aborted')) {
@@ -65,7 +68,7 @@ export async function generateJsonWithGemini(
   options: GeminiClientOptions,
 ): Promise<GeminiCallResult> {
   const ai = new GoogleGenAI({ apiKey: options.apiKey });
-  const timeoutMs = options.timeoutMs ?? 25000;
+  const timeoutMs = options.timeoutMs ?? 60000;
   const maxOutputTokens = options.maxOutputTokens ?? 4096;
 
   if (options.verifyModel !== false) {
@@ -112,7 +115,7 @@ export async function generateJsonWithGemini(
     } catch (err) {
       lastError = err;
       const classified = classifyGeminiError(err);
-      const isTransient = classified.statusCode === 429 || classified.statusCode === 502;
+      const isTransient = classified.statusCode === 429 || classified.statusCode === 502 || classified.statusCode === 503;
       if (!isTransient || attempt === 2) {
         throw classified;
       }

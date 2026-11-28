@@ -11,11 +11,11 @@ import {
 } from './index.js';
 
 describe('Node Registry', () => {
-  it('registers all 12 core nodes with unique types and valid default configs', () => {
+  it('registers all core and integration nodes with unique types and valid default configs', () => {
     const defs = listNodeDefinitions();
-    expect(defs).toHaveLength(12);
+    expect(defs.length).toBeGreaterThanOrEqual(12);
     const types = new Set(defs.map((d) => d.type));
-    expect(types.size).toBe(12);
+    expect(types.size).toBe(defs.length);
 
     for (const def of defs) {
       const check = validateNodeConfig(def.type, def.defaultConfig);

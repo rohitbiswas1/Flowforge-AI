@@ -297,10 +297,16 @@ export default function DashboardPage() {
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ graph: proposal.graph, promptSummary: promptText }),
+              body: JSON.stringify({
+                graph: proposal.graph,
+                promptSummary: promptText.slice(0, 200),
+              }),
             },
           );
-          if (!res.ok) throw new Error('Failed');
+          if (!res.ok) {
+            const errBody = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+            throw new Error(errBody.error?.message || 'Failed to save draft');
+          }
           const body = (await res.json()) as { workflow: { id: string } };
           toast('AI workflow saved as draft', 'success');
           router.push(`/workflows/${body.workflow.id}/editor`);

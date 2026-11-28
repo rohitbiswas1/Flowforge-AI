@@ -22,6 +22,14 @@ import {
 import { redactSecrets, truncatePayload } from './redact.js';
 import { assertSafeOutboundUrl } from './ssrf.js';
 import type { NodeExecutionContext, NodeExecutor, NodeExecutorResult } from './types.js';
+import {
+  buildHttpAuthHeaders,
+  parseHttpApiCredential,
+} from '../integrations/providers/http-api.js';
+import {
+  executeIntegrationNode,
+  isIntegrationNodeType,
+} from '../integrations/registry.js';
 
 export class PermanentNodeError extends Error {
   constructor(message: string) {
@@ -151,10 +159,16 @@ const httpRequestExecutor: NodeExecutor = async ({ node, input, context }) => {
     headers[k] = resolveTemplateString(String(v), scope);
   }
 
+  const secretsToRedact: string[] = [];
   if (node.credentialId) {
     const secret = await context.getCredential(node.credentialId);
-    if (!headers['Authorization'] && !headers['authorization']) {
-      headers['Authorization'] = `Bearer ${secret}`;
+    const parsedCred = parseHttpApiCredential(secret);
+    const authResult = buildHttpAuthHeaders(parsedCred, cfg.authType, cfg.apiKeyHeader);
+    secretsToRedact.push(...authResult.secrets);
+    for (const [hk, hv] of Object.entries(authResult.headers)) {
+      if (!headers[hk] && !headers[hk.toLowerCase()]) {
+        headers[hk] = hv;
+      }
     }
   }
 
@@ -215,7 +229,9 @@ const httpRequestExecutor: NodeExecutor = async ({ node, input, context }) => {
     }
 
     if (response.status >= 400) {
-      throw new PermanentNodeError(`HTTP ${response.status}: ${text.slice(0, 300)}`);
+      throw new PermanentNodeError(
+        String(redactSecrets(`HTTP ${response.status}: ${text.slice(0, 300)}`, secretsToRedact)),
+      );
     }
 
     const safeHeaders: Record<string, string> = {};
@@ -223,10 +239,51 @@ const httpRequestExecutor: NodeExecutor = async ({ node, input, context }) => {
       safeHeaders[k] = v;
     });
 
+    // Optional bounded pagination when enabled for GET requests
+    if (cfg.paginate && cfg.method === 'GET' && cfg.nextCursorPath.trim() && cfg.maxPages > 1) {
+      const pages: unknown[] = [parsedBody];
+      let nextVal = getBySafePath(parsedBody, cfg.nextCursorPath.trim());
+      for (let pageIdx = 1; pageIdx < cfg.maxPages && nextVal; pageIdx++) {
+        const nextStr = String(nextVal);
+        const pageUrl = nextStr.startsWith('http://') || nextStr.startsWith('https://')
+          ? await assertSafeOutboundUrl(nextStr)
+          : new URL(targetUrl.toString());
+        if (!nextStr.startsWith('http://') && !nextStr.startsWith('https://')) {
+          pageUrl.searchParams.set('cursor', nextStr);
+        }
+        const pageRes = await fetch(pageUrl.toString(), {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (!pageRes.ok) break;
+        const pageText = await pageRes.text();
+        let pageJson: unknown = pageText;
+        try {
+          pageJson = JSON.parse(pageText);
+        } catch {
+          // keep text
+        }
+        pages.push(pageJson);
+        nextVal = getBySafePath(pageJson, cfg.nextCursorPath.trim());
+      }
+      return {
+        output: {
+          statusCode: response.status,
+          headers: redactSecrets(safeHeaders, secretsToRedact),
+          body: parsedBody,
+          pages,
+          pagesFetched: pages.length,
+        },
+        activeOutputPorts: ['out'],
+      };
+    }
+
     return {
       output: {
         statusCode: response.status,
-        headers: redactSecrets(safeHeaders),
+        headers: redactSecrets(safeHeaders, secretsToRedact),
         body: parsedBody,
       },
       activeOutputPorts: ['out'],
@@ -518,7 +575,22 @@ export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
 };
 
 export function getNodeExecutor(type: string): NodeExecutor | undefined {
-  return EXECUTOR_REGISTRY[type];
+  if (EXECUTOR_REGISTRY[type]) {
+    return EXECUTOR_REGISTRY[type];
+  }
+  if (isIntegrationNodeType(type)) {
+    return async ({ node, input, context }) => {
+      const scope = buildScope(input, context);
+      return executeIntegrationNode(
+        type,
+        node.credentialId,
+        node.config ?? {},
+        scope,
+        context,
+      );
+    };
+  }
+  return undefined;
 }
 
 export type { NodeExecutorResult };

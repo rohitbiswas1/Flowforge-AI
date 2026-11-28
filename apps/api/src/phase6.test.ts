@@ -1,0 +1,424 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { SignJWT } from 'jose';
+import { prisma, encryptSecret } from '@flowforge/database';
+import { createApp } from './app.js';
+import { loadEnv } from './config/env.js';
+import {
+  consumeOAuthStateRecord,
+  createOAuthStateRecord,
+  getValidGoogleAccessToken,
+} from './integrations/oauth/google.js';
+import { safeExternalRequest, ProviderApiError } from './integrations/http-client.js';
+import { executeGithubNode, verifyGithubCredential } from './integrations/providers/github.js';
+import {
+  executeGoogleSheetsNode,
+  extractSpreadsheetId,
+  sanitizeSheetCell,
+} from './integrations/providers/google-sheets.js';
+import { executeGmailNode, sanitizeHtmlForEmail } from './integrations/providers/gmail.js';
+import { executeTelegramNode, verifyTelegramCredential } from './integrations/providers/telegram.js';
+import { generateWorkflowWithAi } from './ai/workflow-generator.js';
+import type { NodeExecutionContext } from './engine/types.js';
+import type { ExpressionScope } from './engine/expressions.js';
+
+const env = loadEnv();
+const app = createApp(env);
+
+async function mintAuthHeader(userId: string, secret: string): Promise<string> {
+  const key = new TextEncoder().encode(secret);
+  const token = await new SignJWT({ email: 'test@example.com' })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setSubject(userId)
+    .setIssuedAt()
+    .setExpirationTime('2m')
+    .sign(key);
+  return `Bearer ${token}`;
+}
+
+function mockContext(): NodeExecutionContext {
+  return {
+    executionId: 'exec-1',
+    workflowId: 'wf-1',
+    workspaceId: 'ws-1',
+    workflowStartedAt: new Date().toISOString(),
+    triggerType: 'manual',
+    signal: new AbortController().signal,
+    limits: {
+      maxWorkflowDurationMs: 60000,
+      maxNodeDurationMs: 15000,
+      maxNodeConcurrency: 4,
+      maxPayloadBytes: 512 * 1024,
+      maxHttpResponseBytes: 1024 * 1024,
+      maxLogBytes: 32 * 1024,
+      maxRetryAttempts: 2,
+      maxDelaySeconds: 60,
+    },
+    nodeOutputs: {},
+    getCredential: async () => 'mock-secret',
+    log: () => {},
+  };
+}
+
+const emptyScope: ExpressionScope = {
+  input: {},
+  nodes: {},
+  execution: { id: 'exec-1', startedAt: new Date().toISOString(), workflowId: 'wf-1', triggerType: 'manual' },
+};
+
+describe('Phase 6: External Integrations & Security', () => {
+  let ownerId = '';
+  let workspaceId = '';
+  let viewerId = '';
+  let server: Server;
+  let baseUrl = '';
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as AddressInfo;
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+    const suffix = Date.now().toString(36);
+    const owner = await prisma.user.create({
+      data: { email: `p6-owner-${suffix}@example.com`, name: 'P6 Owner' },
+    });
+    const viewer = await prisma.user.create({
+      data: { email: `p6-viewer-${suffix}@example.com`, name: 'P6 Viewer' },
+    });
+    const ws = await prisma.workspace.create({
+      data: {
+        name: `P6 Workspace ${suffix}`,
+        slug: `p6-ws-${suffix}`,
+        members: {
+          create: [
+            { userId: owner.id, role: 'OWNER' },
+            { userId: viewer.id, role: 'VIEWER' },
+          ],
+        },
+      },
+    });
+    ownerId = owner.id;
+    viewerId = viewer.id;
+    workspaceId = ws.id;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('enforces OAuth state single-use replay protection and expiration', async () => {
+    const { state } = await createOAuthStateRecord({
+      provider: 'google_sheets',
+      workspaceId,
+      userId: ownerId,
+      scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+    });
+
+    const consumed = await consumeOAuthStateRecord(state, 'google_sheets');
+    expect(consumed.workspaceId).toBe(workspaceId);
+
+    // Replay must fail
+    await expect(consumeOAuthStateRecord(state, 'google_sheets')).rejects.toThrow(
+      /already been used/i,
+    );
+  });
+
+  it('deduplicates concurrent Google OAuth token refreshes and encrypts updated tokens', async () => {
+    const initialPayload = JSON.stringify({
+      accessToken: 'expired-access-token',
+      refreshToken: 'refresh-tok-123',
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const enc = encryptSecret(initialPayload, env.ENCRYPTION_KEY);
+    const cred = await prisma.credential.create({
+      data: {
+        workspaceId,
+        createdById: ownerId,
+        name: `Google Refresh Test ${Date.now()}`,
+        provider: 'google_sheets',
+        authType: 'oauth2',
+        ...enc,
+        maskedPreview: '****oken',
+      },
+    });
+
+    let refreshCalls = 0;
+    const mockFetch = (async () => {
+      refreshCalls++;
+      await new Promise((r) => setTimeout(r, 25));
+      return new Response(
+        JSON.stringify({ access_token: 'fresh-access-token', expires_in: 3600 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const [t1, t2] = await Promise.all([
+      getValidGoogleAccessToken({
+        credentialId: cred.id,
+        encryptionKey: env.ENCRYPTION_KEY,
+        fetchFn: mockFetch,
+      }),
+      getValidGoogleAccessToken({
+        credentialId: cred.id,
+        encryptionKey: env.ENCRYPTION_KEY,
+        fetchFn: mockFetch,
+      }),
+    ]);
+
+    expect(t1).toBe('fresh-access-token');
+    expect(t2).toBe('fresh-access-token');
+    expect(refreshCalls).toBe(1);
+  });
+
+  it('blocks SSRF redirects and skips retries on non-idempotent write operations', async () => {
+    let attempts = 0;
+    const writeFetch = (async () => {
+      attempts++;
+      return new Response('Upstream error', { status: 500 });
+    }) as typeof fetch;
+
+    await expect(
+      safeExternalRequest({
+        method: 'POST',
+        url: 'https://api.example.com/send',
+        isWriteOperation: true,
+        maxRetries: 3,
+        fetchFn: writeFetch,
+        lookupFn: async () => [{ address: '93.184.216.34' }],
+      }),
+    ).rejects.toThrow(ProviderApiError);
+    expect(attempts).toBe(1);
+
+    const redirectFetch = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: 'http://127.0.0.1/admin' },
+      })) as typeof fetch;
+
+    await expect(
+      safeExternalRequest({
+        method: 'GET',
+        url: 'https://api.example.com/redirect',
+        fetchFn: redirectFetch,
+        lookupFn: async () => [{ address: '93.184.216.34' }],
+      }),
+    ).rejects.toThrow(/private or reserved range/i);
+  });
+
+  it('executes GitHub credential verification and issue listing/creation with mocked API', async () => {
+    const mockFetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/user')) {
+        return new Response(JSON.stringify({ id: 1, login: 'octocat', name: 'Octocat' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'x-oauth-scopes': 'repo, read:user' },
+        });
+      }
+      if (url.includes('/issues')) {
+        return new Response(
+          JSON.stringify([
+            { id: 10, number: 1, title: 'Bug 1', state: 'open', html_url: 'https://github.com/octocat/Hello-World/issues/1', labels: [] },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const verify = await verifyGithubCredential('ghp_test_token_12345', mockFetch);
+    expect(verify.healthy).toBe(true);
+    expect(verify.accountName).toBe('octocat');
+    expect(verify.scopes).toEqual(['repo', 'read:user']);
+
+    const listRes = await executeGithubNode(
+      'github_list_issues',
+      { owner: 'octocat', repo: 'Hello-World', state: 'open' },
+      emptyScope,
+      mockContext(),
+      'ghp_test_token_12345',
+      mockFetch,
+    );
+    expect((listRes.output as { count: number }).count).toBe(1);
+  });
+
+  it('prevents spreadsheet formula injection and duplicate rows in Google Sheets', async () => {
+    expect(extractSpreadsheetId('https://docs.google.com/spreadsheets/d/1AbCDefGhiJk/edit#gid=0')).toBe(
+      '1AbCDefGhiJk',
+    );
+    expect(sanitizeSheetCell('=CMD("calc")', true)).toBe("'=CMD(\"calc\")");
+
+    let appendedBody: { values?: unknown[][] } = {};
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes(':append')) {
+        appendedBody = JSON.parse(String(init.body)) as { values?: unknown[][] };
+        return new Response(
+          JSON.stringify({ updates: { updatedRange: 'Sheet1!A2:B2', updatedRows: 1 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ values: [['id', 'title'], ['1', 'Existing']] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const res = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: '1AbCDefGhiJk',
+        range: 'Sheet1!A:B',
+        valuesJson: JSON.stringify([
+          { id: '1', title: 'Existing' },
+          { id: '2', title: '=HYPERLINK("http://evil")' },
+        ]),
+        dedupeKeyField: 'id',
+        escapeFormulaInjection: true,
+      },
+      emptyScope,
+      mockContext(),
+      'ya29.mock-token',
+      mockFetch,
+    );
+
+    expect((res.output as { updatedRows: number }).updatedRows).toBe(1);
+    expect(appendedBody.values?.[0]?.[1]).toBe("'=HYPERLINK(\"http://evil\")");
+  });
+
+  it('enforces Gmail outbound approval guard and sanitizes HTML', async () => {
+    expect(sanitizeHtmlForEmail('<p>Hello</p><script>alert(1)</script>')).toBe('<p>Hello</p>');
+
+    await expect(
+      executeGmailNode(
+        'gmail_send_message',
+        { to: 'a@example.com', subject: 'Hi', body: 'Test', approved: false },
+        emptyScope,
+        mockContext(),
+        'ya29.mock-token',
+      ),
+    ).rejects.toThrow(/Explicitly Approve Outbound Send/i);
+
+    const mockFetch = (async () =>
+      new Response(JSON.stringify({ id: 'msg-1', threadId: 'thr-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const sent = await executeGmailNode(
+      'gmail_send_message',
+      { to: 'a@example.com', subject: 'Hi', body: 'Test', approved: true },
+      emptyScope,
+      mockContext(),
+      'ya29.mock-token',
+      mockFetch,
+    );
+    expect((sent.output as { messageId: string }).messageId).toBe('msg-1');
+  });
+
+  it('verifies Telegram bot token via getMe and redacts bot token from errors', async () => {
+    const botToken = '123456:SECRET_BOT_TOKEN_XYZ';
+    const mockFetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/getMe')) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { id: 99, username: 'flowforge_test_bot' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 400, description: `Bad request with ${botToken}` }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const verified = await verifyTelegramCredential(botToken, mockFetch);
+    expect(verified.healthy).toBe(true);
+    expect(verified.accountName).toBe('@flowforge_test_bot');
+
+    await expect(
+      executeTelegramNode(
+        'telegram_send_message',
+        { chatId: '-100123', text: 'Hello' },
+        emptyScope,
+        mockContext(),
+        botToken,
+        mockFetch,
+      ),
+    ).rejects.toSatisfy((err: Error) => !err.message.includes(botToken));
+  });
+
+  it('enforces RBAC on credential & integration endpoints and never returns plaintext secrets', async () => {
+    const ownerAuth = await mintAuthHeader(ownerId, env.AUTH_SECRET);
+    const viewerAuth = await mintAuthHeader(viewerId, env.AUTH_SECRET);
+
+    const createRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/credentials`, {
+      method: 'POST',
+      headers: { Authorization: ownerAuth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'TG Bot', provider: 'telegram', authType: 'bot_token', secret: '999:my_secret_token' }),
+    });
+    expect(createRes.status).toBe(201);
+    const createBody = await createRes.json();
+    expect(JSON.stringify(createBody)).not.toContain('my_secret_token');
+
+    // VIEWER cannot create or delete credentials
+    const viewerCreate = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/credentials`, {
+      method: 'POST',
+      headers: { Authorization: viewerAuth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Denied', provider: 'github', secret: 'ghp_12345' }),
+    });
+    expect(viewerCreate.status).toBe(403);
+
+    const listIntegrations = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/integrations`, {
+      headers: { Authorization: viewerAuth },
+    });
+    expect(listIntegrations.status).toBe(200);
+    const listBody = (await listIntegrations.json()) as { integrations: unknown[] };
+    expect(listBody.integrations.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('generates valid integration workflows with AI using NODE_REGISTRY', async () => {
+    const mockGemini = async () => ({
+      text: JSON.stringify({
+        name: 'GitHub Issue Summary',
+        description: 'List open GitHub issues and save them.',
+        detectedLanguage: 'en',
+        nodes: [
+          { id: 'n1', type: 'manual_trigger', label: 'Start', config: {}, explanation: 'Manual trigger' },
+          {
+            id: 'n2',
+            type: 'github_list_issues',
+            label: 'List Issues',
+            config: { owner: 'octocat', repo: 'Hello-World', state: 'open' },
+            explanation: 'Fetches open issues from GitHub',
+          },
+          { id: 'n3', type: 'save_result', label: 'Save', config: { resultName: 'issues' }, explanation: 'Saves output' },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' },
+          { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
+        ],
+        requiredCredentials: [{ nodeId: 'n2', provider: 'github', reason: 'GitHub token required' }],
+        missingParameters: [],
+        clarificationQuestions: [],
+        warnings: [],
+        assumptions: [],
+        explanation: 'Lists GitHub issues and saves them.',
+        unsupportedRequests: [],
+      }),
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 120,
+      usage: null,
+    });
+
+    const proposal = await generateWorkflowWithAi(
+      { prompt: 'List open issues from octocat/Hello-World on GitHub and save them', language: 'en' },
+      mockGemini,
+    );
+    expect(proposal.graph.nodes).toHaveLength(3);
+    expect(proposal.requiredCredentials[0]?.provider).toBe('github');
+  });
+});
