@@ -44,3 +44,10 @@
 ## Phase 9: Deployment & Documentation
 - [ ] Docker Compose production config, GitHub Actions CI/CD, Vercel & worker deployment configs
 - [ ] Complete documentation suite (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `API.md`, `NODE_DEVELOPMENT.md`, `ROADMAP.md`, `DEPLOYMENT.md`)
+
+## Phase 6 — External Integrations & Reliability Upgrades (Completed)
+- [x] Modular integration registry (`INTEGRATION_DEFINITIONS`) & 32 total registered nodes
+- [x] Generic REST API, GitHub (7 nodes), Google OAuth 2.0 + PKCE, Google Sheets (5 nodes), Gmail (5 nodes), Telegram (3 nodes)
+- [x] Secure account email change & Google account linking (`Settings → Account`)
+- [x] Persistent `DeduplicationRecord` SHA deduplication, `YYYY-MM-DD` date normalization, explicit `columnOrder` / `includeHeaders`, empty dataset no-op handling, and execution metrics (`fetched`, `processed`, `inserted`, `skipped`, `failed`)
+- [x] 62 / 62 Vitest tests (including 10/50/100-record benchmarks) & 6 / 6 Playwright E2E specs passing

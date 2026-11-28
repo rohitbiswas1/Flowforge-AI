@@ -15,6 +15,7 @@ import { executeGithubNode, verifyGithubCredential } from './integrations/provid
 import {
   executeGoogleSheetsNode,
   extractSpreadsheetId,
+  normalizeDateToYyyyMmDd,
   sanitizeSheetCell,
 } from './integrations/providers/google-sheets.js';
 import { executeGmailNode, sanitizeHtmlForEmail } from './integrations/providers/gmail.js';
@@ -518,5 +519,109 @@ describe('Phase 6: External Integrations & Security', () => {
     expect(sentValues).toHaveLength(2);
     expect(sentValues[0]).toHaveLength(6);
     expect(sentValues[1]?.[2]).toBe("'=CMD(\"calc\")");
+  });
+
+  it('normalizes dates, handles empty datasets as no-op, enforces persistent SHA deduplication, and benchmarks 10/50/100 records', async () => {
+    expect(normalizeDateToYyyyMmDd('2012-03-06T23:06:50Z')).toBe('2012-03-06');
+    expect(normalizeDateToYyyyMmDd(40974)).toBe('2012-03-06');
+    expect(normalizeDateToYyyyMmDd('40800')).toBe('2011-09-14');
+
+    const ctx = { ...mockContext(), workspaceId };
+    const noopRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'bench-sheet-1',
+        range: 'Bench_Test!A:F',
+        valuesJson: '{{input}}',
+      },
+      { ...emptyScope, input: [] },
+      ctx,
+      'ya29.mock-token',
+    );
+    expect((noopRes.output as { updatedRows: number; metrics: { inserted: number } }).updatedRows).toBe(0);
+    expect((noopRes.output as { metrics: { fetched: number; inserted: number } }).metrics).toEqual({
+      fetched: 0,
+      processed: 0,
+      inserted: 0,
+      skipped: 0,
+      failed: 0,
+    });
+
+    for (const count of [10, 50, 100]) {
+      const sheetId = `bench-sheet-${count}-${Date.now()}`;
+      const records = Array.from({ length: count }, (_, idx) => ({
+        sha: `sha-${count}-${idx}`,
+        Name: `Author ${idx}`,
+        Project: 'Hello-World',
+        'Role / Task': `Commit task ${idx}`,
+        Status: 'Completed',
+        Priority: 'Medium',
+        'Start Date': '2026-11-28T10:00:00Z',
+      }));
+
+      let appendedRows: unknown[][] = [];
+      const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+        if (init?.method === 'POST' && String(url).includes(':append')) {
+          const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+          appendedRows = body.values;
+          return new Response(
+            JSON.stringify({ updates: { updatedRange: `Bench_Test!A2:F${count + 1}`, updatedRows: body.values.length } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ values: [['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date']] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const memBefore = process.memoryUsage().heapUsed;
+      const t0 = performance.now();
+      const firstRun = await executeGoogleSheetsNode(
+        'google_sheets_append_rows',
+        {
+          spreadsheetIdOrUrl: sheetId,
+          range: 'Bench_Test!A:F',
+          valuesJson: '{{input}}',
+          dedupeKeyField: 'sha',
+          columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+          valueInputOption: 'RAW',
+        },
+        { ...emptyScope, input: records },
+        ctx,
+        'ya29.mock-token',
+        mockFetch,
+      );
+      const durationMs = performance.now() - t0;
+      const memDeltaKb = Math.round((process.memoryUsage().heapUsed - memBefore) / 1024);
+      console.log(`[perf] google_sheets_append_rows(${count} records): ${durationMs.toFixed(2)}ms, heapDelta=${memDeltaKb}KB`);
+
+      expect(appendedRows).toHaveLength(count);
+      expect(appendedRows[0]).toEqual(['Author 0', 'Hello-World', 'Commit task 0', 'Completed', 'Medium', '2026-11-28']);
+      expect((firstRun.output as { metrics: { inserted: number; skipped: number } }).metrics.inserted).toBe(count);
+
+      // Re-run with identical records -> persistent DeduplicationRecord prevents all duplicates
+      const secondRun = await executeGoogleSheetsNode(
+        'google_sheets_append_rows',
+        {
+          spreadsheetIdOrUrl: sheetId,
+          range: 'Bench_Test!A:F',
+          valuesJson: '{{input}}',
+          dedupeKeyField: 'sha',
+          columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+        },
+        { ...emptyScope, input: records },
+        ctx,
+        'ya29.mock-token',
+        mockFetch,
+      );
+      expect((secondRun.output as { metrics: { inserted: number; skipped: number } }).metrics).toEqual({
+        fetched: count,
+        processed: count,
+        inserted: 0,
+        skipped: count,
+        failed: 0,
+      });
+    }
   });
 });

@@ -62,6 +62,12 @@
 - `docs/screenshots/credentials-vault.png`
 - `docs/screenshots/integration-editor.png`
 
+### Reliability & Idempotency Benchmark (10 / 50 / 100 Records, Mocked Sheets API + Real PostgreSQL `DeduplicationRecord`)
+- **10 records:** `9.77 ms`, `heapDelta = 183 KB`, `inserted: 10`, re-run `inserted: 0, skipped: 10`
+- **50 records:** `7.67 ms`, `heapDelta = 265 KB`, `inserted: 50`, re-run `inserted: 0, skipped: 50`
+- **100 records:** `15.80 ms`, `heapDelta = -40 KB`, `inserted: 100`, re-run `inserted: 0, skipped: 100`
+- **Total Vitest Suite:** **62 / 62** passed (**14 / 14** `@flowforge/shared`, **48 / 48** `@flowforge/api`)
+
 ---
 
 ## 5. Phase 7 Recommendations

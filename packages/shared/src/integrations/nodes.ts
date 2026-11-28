@@ -70,6 +70,8 @@ export const GoogleSheetsAppendRowsConfigSchema = z.object({
   valueInputOption: z.enum(['USER_ENTERED', 'RAW']).default('USER_ENTERED'),
   escapeFormulaInjection: z.coerce.boolean().default(true),
   dedupeKeyField: z.string().trim().max(120).default(''),
+  columnOrder: z.string().trim().max(500).default(''),
+  includeHeaders: z.coerce.boolean().default(false),
 });
 
 export const GoogleSheetsUpdateRowsConfigSchema = z.object({
@@ -78,6 +80,7 @@ export const GoogleSheetsUpdateRowsConfigSchema = z.object({
   valuesJson: z.string().min(2).max(50000).default('{{input}}'),
   valueInputOption: z.enum(['USER_ENTERED', 'RAW']).default('USER_ENTERED'),
   escapeFormulaInjection: z.coerce.boolean().default(true),
+  columnOrder: z.string().trim().max(500).default(''),
 });
 
 export const GoogleSheetsFindRowsConfigSchema = z.object({
@@ -357,6 +360,8 @@ export const INTEGRATION_NODE_DEFINITIONS: NodeDefinition[] = [
       valueInputOption: 'USER_ENTERED',
       escapeFormulaInjection: true,
       dedupeKeyField: '',
+      columnOrder: '',
+      includeHeaders: false,
     },
     fields: [
       { name: 'spreadsheetIdOrUrl', label: 'Spreadsheet ID or URL', type: 'text', required: true },
@@ -372,7 +377,9 @@ export const INTEGRATION_NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
       { name: 'escapeFormulaInjection', label: 'Escape Formula Injection', type: 'boolean' },
-      { name: 'dedupeKeyField', label: 'Dedupe Key Field (optional)', type: 'text', placeholder: 'id' },
+      { name: 'dedupeKeyField', label: 'Dedupe Key Field (optional)', type: 'text', placeholder: 'sha' },
+      { name: 'columnOrder', label: 'Column Order (comma-separated)', type: 'text', placeholder: 'Name, Project, Role / Task, Status, Priority, Start Date' },
+      { name: 'includeHeaders', label: 'Include Header Row if Empty', type: 'boolean' },
     ],
     executionAvailable: true,
     schemaVersion: 1,

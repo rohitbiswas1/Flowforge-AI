@@ -1,3 +1,4 @@
+import { prisma } from '@flowforge/database';
 import {
   GoogleSheetsAppendRowsConfigSchema,
   GoogleSheetsCreateSpreadsheetConfigSchema,
@@ -29,10 +30,24 @@ export function sanitizeSheetCell(value: unknown, escapeFormulaInjection: boolea
   return str;
 }
 
-function normalizeRowsTo2DArray(
-  rawValues: unknown,
-  escapeFormulaInjection: boolean,
-): Array<Array<string | number | boolean>> {
+export function normalizeDateToYyyyMmDd(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 20000 && value < 80000) {
+    // Google Sheets / Excel serial date (epoch 1899-12-30)
+    const utcMs = Date.UTC(1899, 11, 30) + Math.round(value) * 86400_000;
+    return new Date(utcMs).toISOString().slice(0, 10);
+  }
+  const str = String(value ?? '').trim();
+  const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})([T\s].*)?$/);
+  if (isoMatch?.[1]) return isoMatch[1];
+  const numericSerial = Number(str);
+  if (/^\d{5}(\.\d+)?$/.test(str) && numericSerial > 20000 && numericSerial < 80000) {
+    const utcMs = Date.UTC(1899, 11, 30) + Math.round(numericSerial) * 86400_000;
+    return new Date(utcMs).toISOString().slice(0, 10);
+  }
+  return str;
+}
+
+function unwrapArrayPayload(rawValues: unknown): unknown {
   let unwrapped = rawValues;
   if (!Array.isArray(unwrapped) && unwrapped && typeof unwrapped === 'object') {
     const rec = unwrapped as Record<string, unknown>;
@@ -40,11 +55,32 @@ function normalizeRowsTo2DArray(
     else if (Array.isArray(rec.rows)) unwrapped = rec.rows;
     else if (Array.isArray(rec.records)) unwrapped = rec.records;
   }
+  return unwrapped;
+}
+
+function normalizeRowsTo2DArray(
+  rawValues: unknown,
+  escapeFormulaInjection: boolean,
+  columnOrderCsv = '',
+): Array<Array<string | number | boolean>> {
+  const unwrapped = unwrapArrayPayload(rawValues);
+  const explicitCols = columnOrderCsv
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const mapObjectToRow = (obj: Record<string, unknown>, keys: string[]) =>
+    keys.map((k) => {
+      const val = obj[k];
+      const normalized = /date/i.test(k) && val ? normalizeDateToYyyyMmDd(val) : val;
+      return sanitizeSheetCell(normalized, escapeFormulaInjection);
+    });
 
   if (!Array.isArray(unwrapped)) {
     if (unwrapped && typeof unwrapped === 'object' && Object.keys(unwrapped).length > 0) {
-      const vals = Object.values(unwrapped as Record<string, unknown>);
-      return [vals.map((v) => sanitizeSheetCell(v, escapeFormulaInjection))];
+      const rec = unwrapped as Record<string, unknown>;
+      const keys = explicitCols.length > 0 ? explicitCols : Object.keys(rec);
+      return [mapObjectToRow(rec, keys)];
     }
     throw new PermanentNodeError('Google Sheets values must be a JSON array of rows or objects.');
   }
@@ -55,10 +91,11 @@ function normalizeRowsTo2DArray(
     );
   }
   if (typeof unwrapped[0] === 'object' && unwrapped[0] !== null) {
-    const keys = Object.keys(unwrapped[0] as Record<string, unknown>);
-    return (unwrapped as Array<Record<string, unknown>>).map((obj) =>
-      keys.map((k) => sanitizeSheetCell(obj[k], escapeFormulaInjection)),
-    );
+    const keys =
+      explicitCols.length > 0
+        ? explicitCols
+        : Object.keys(unwrapped[0] as Record<string, unknown>);
+    return (unwrapped as Array<Record<string, unknown>>).map((obj) => mapObjectToRow(obj, keys));
   }
   return [unwrapped.map((cell) => sanitizeSheetCell(cell, escapeFormulaInjection))];
 }
@@ -198,7 +235,7 @@ export async function executeGoogleSheetsNode(
       if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
       const range = resolveTemplateString(cfg.range, scope).trim();
       const data = await callSheets(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`,
       );
       const rawRows = (Array.isArray(data.values) ? data.values : []) as string[][];
       const limited = rawRows.slice(0, cfg.maxRows + (cfg.headerRow ? 1 : 0));
@@ -208,12 +245,13 @@ export async function executeGoogleSheetsNode(
         const rows = limited.slice(1).map((r) => {
           const obj: Record<string, unknown> = {};
           headers.forEach((h, idx) => {
-            obj[h] = r[idx] ?? '';
+            const cell = r[idx] ?? '';
+            obj[h] = /date/i.test(h) && cell !== '' ? normalizeDateToYyyyMmDd(cell) : cell;
           });
           return obj;
         });
         return {
-          output: { headers, rows, count: rows.length },
+          output: { headers, rows, count: rows.length, metrics: { fetched: rows.length } },
           logs: [{ level: 'info', message: `Read ${rows.length} rows from Google Sheets`, timestamp: new Date().toISOString() }],
         };
       }
@@ -237,42 +275,164 @@ export async function executeGoogleSheetsNode(
       }
       const parsedValues =
         typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
-      let rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);
+      const unwrappedItems = unwrapArrayPayload(parsedValues);
+      const totalFetched = Array.isArray(unwrappedItems) ? unwrappedItems.length : 1;
 
-      // Optional duplicate prevention against existing rows in range
-      if (cfg.dedupeKeyField.trim() && Array.isArray(parsedValues)) {
-        const existingData = await callSheets(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-        );
-        const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
-        const existingKeys = new Set(existingRows.flat().map((v) => String(v)));
-        rows = (parsedValues as Array<Record<string, unknown>>)
-          .filter((item) => !existingKeys.has(String(item[cfg.dedupeKeyField] ?? '')))
-          .map((item) =>
-            Object.values(item).map((v) => sanitizeSheetCell(v, cfg.escapeFormulaInjection)),
-          );
-      }
-
-      if (rows.length === 0) {
+      if (Array.isArray(unwrappedItems) && unwrappedItems.length === 0) {
         return {
-          output: { updatedRange: range, updatedRows: 0, skippedDuplicates: true },
-          logs: [{ level: 'info', message: 'No new rows to append (all skipped or empty)', timestamp: new Date().toISOString() }],
+          output: {
+            updatedRange: range,
+            updatedRows: 0,
+            skippedDuplicates: false,
+            metrics: { fetched: 0, processed: 0, inserted: 0, skipped: 0, failed: 0 },
+          },
+          logs: [{ level: 'info', message: 'Empty dataset — no rows to append (no-op)', timestamp: new Date().toISOString() }],
         };
       }
 
+      const sheetTab = range.split('!')[0] || 'Sheet1';
+      const scopeKey = `google_sheets:${spreadsheetId}:${sheetTab}`;
+      const isUuidWorkspace = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        context.workspaceId,
+      );
+
+      let itemsToWrite: unknown = unwrappedItems;
+      const newUniqueKeys: string[] = [];
+      let skippedCount = 0;
+
+      // Persistent + in-sheet duplicate prevention
+      if (cfg.dedupeKeyField.trim() && Array.isArray(unwrappedItems)) {
+        const keyField = cfg.dedupeKeyField.trim();
+        const candidateKeys = unwrappedItems
+          .map((item) =>
+            item && typeof item === 'object'
+              ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
+              : '',
+          )
+          .filter(Boolean);
+
+        const existingKeys = new Set<string>();
+        if (isUuidWorkspace && candidateKeys.length > 0) {
+          const persisted = await prisma.deduplicationRecord.findMany({
+            where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
+            select: { uniqueKey: true },
+          });
+          for (const p of persisted) existingKeys.add(p.uniqueKey);
+        }
+
+        try {
+          const existingData = await callSheets(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+          );
+          const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
+          for (const v of existingRows.flat()) {
+            if (v !== undefined && v !== null && String(v).trim()) {
+              existingKeys.add(String(v).trim());
+            }
+          }
+        } catch {
+          // Proceed with persistent DB dedupe if sheet read fails
+        }
+
+        const seenInBatch = new Set<string>();
+        const filtered: Array<Record<string, unknown>> = [];
+        for (const item of unwrappedItems as Array<Record<string, unknown>>) {
+          const keyVal = item && typeof item === 'object' ? String(item[keyField] ?? '').trim() : '';
+          if (keyVal && (existingKeys.has(keyVal) || seenInBatch.has(keyVal))) {
+            skippedCount++;
+            continue;
+          }
+          if (keyVal) {
+            seenInBatch.add(keyVal);
+            newUniqueKeys.push(keyVal);
+          }
+          filtered.push(item);
+        }
+        itemsToWrite = filtered;
+      }
+
+      const rows = normalizeRowsTo2DArray(
+        itemsToWrite,
+        cfg.escapeFormulaInjection,
+        cfg.columnOrder,
+      );
+
+      if (rows.length === 0) {
+        return {
+          output: {
+            updatedRange: range,
+            updatedRows: 0,
+            skippedDuplicates: skippedCount > 0,
+            metrics: {
+              fetched: totalFetched,
+              processed: totalFetched,
+              inserted: 0,
+              skipped: skippedCount,
+              failed: 0,
+            },
+          },
+          logs: [{ level: 'info', message: `Skipped ${skippedCount} duplicate row(s); nothing appended`, timestamp: new Date().toISOString() }],
+        };
+      }
+
+      const explicitCols = cfg.columnOrder
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      let finalRows = rows;
+      if (cfg.includeHeaders && explicitCols.length > 0) {
+        try {
+          const headerCheck = await callSheets(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+          );
+          if (!Array.isArray(headerCheck.values) || headerCheck.values.length === 0) {
+            finalRows = [explicitCols, ...rows];
+          }
+        } catch {
+          // ignore header check failure
+        }
+      }
+
+      const effectiveInputOption = cfg.valueInputOption === 'USER_ENTERED' ? 'RAW' : cfg.valueInputOption;
       const result = await callSheets(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=${cfg.valueInputOption}&insertDataOption=INSERT_ROWS`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=${effectiveInputOption}&insertDataOption=INSERT_ROWS`,
         'POST',
-        { values: rows },
+        { values: finalRows },
         true,
       );
+
+      if (isUuidWorkspace && newUniqueKeys.length > 0) {
+        await prisma.deduplicationRecord.createMany({
+          data: newUniqueKeys.map((uniqueKey) => ({
+            workspaceId: context.workspaceId,
+            scopeKey,
+            uniqueKey,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
       const updates = (result.updates ?? {}) as { updatedRange?: string; updatedRows?: number };
+      const inserted = updates.updatedRows ?? rows.length;
       return {
         output: {
           updatedRange: updates.updatedRange ?? range,
-          updatedRows: updates.updatedRows ?? rows.length,
+          updatedRows: inserted,
+          metrics: {
+            fetched: totalFetched,
+            processed: totalFetched,
+            inserted,
+            skipped: skippedCount,
+            failed: 0,
+          },
         },
-        logs: [{ level: 'info', message: `Appended ${updates.updatedRows ?? rows.length} rows to Google Sheets`, timestamp: new Date().toISOString() }],
+        logs: [
+          {
+            level: 'info',
+            message: `Appended ${inserted} row(s) to Google Sheets (skipped ${skippedCount} duplicate(s))`,
+            timestamp: new Date().toISOString(),
+          },
+        ],
       };
     }
 
@@ -289,7 +449,7 @@ export async function executeGoogleSheetsNode(
       }
       const parsedValues =
         typeof resolvedValues === 'string' ? (JSON.parse(resolvedValues) as unknown) : resolvedValues;
-      const rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection);
+      const rows = normalizeRowsTo2DArray(parsedValues, cfg.escapeFormulaInjection, cfg.columnOrder);
 
       const result = await callSheets(
         `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=${cfg.valueInputOption}`,
