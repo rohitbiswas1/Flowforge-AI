@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { AccountEmailCard } from '@/components/settings/account-email-card';
 
 interface Member {
   id: string;
@@ -121,6 +122,9 @@ export default function SettingsPage() {
           Manage your profile, appearance, timezone, and workspace permissions.
         </p>
       </div>
+
+      {/* Account & Email Change */}
+      <AccountEmailCard />
 
       {/* User Profile & Timezone */}
       <Card className="p-5">

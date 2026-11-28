@@ -260,5 +260,128 @@ export function createOAuthCallbackRouter(env: AppEnv) {
     }
   });
 
+  router.get('/google-link/callback', async (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+
+    if (oauthError) {
+      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=${encodeURIComponent(oauthError)}`);
+      return;
+    }
+    if (!code || !state) {
+      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=missing_code_or_state`);
+      return;
+    }
+
+    try {
+      const stateRecord = await consumeOAuthStateRecord(state, 'google_account_link');
+      const requestId = stateRecord.redirectTo;
+      if (!requestId) {
+        throw new Error('Missing email change request reference.');
+      }
+
+      const emailReq = await prisma.emailChangeRequest.findFirst({
+        where: {
+          id: requestId,
+          userId: stateRecord.userId,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+      });
+      if (!emailReq) {
+        throw new Error('Email change request has expired or was already completed.');
+      }
+
+      const redirectUri = `${env.API_URL}/api/v1/oauth/google-link/callback`;
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: env.GOOGLE_CLIENT_ID ?? '',
+          client_secret: env.GOOGLE_CLIENT_SECRET ?? '',
+          code,
+          code_verifier: stateRecord.codeVerifier,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+        }).toString(),
+      });
+      const tokenJson = (await tokenRes.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        throw new Error(tokenJson.error_description || tokenJson.error || 'Google OAuth exchange failed.');
+      }
+
+      const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      const userJson = (await userRes.json()) as {
+        sub?: string;
+        email?: string;
+        email_verified?: boolean;
+      };
+      if (!userRes.ok || !userJson.sub || !userJson.email) {
+        throw new Error('Failed to fetch verified Google profile.');
+      }
+      if (!userJson.email_verified) {
+        throw new Error('Google account email must be verified.');
+      }
+      if (userJson.email.toLowerCase() !== emailReq.newEmail.toLowerCase()) {
+        throw new Error(
+          `Selected Google account (${userJson.email}) does not match requested email (${emailReq.newEmail}).`,
+        );
+      }
+
+      const existingAccount = await prisma.account.findUnique({
+        where: {
+          provider_providerAccountId: {
+            provider: 'google',
+            providerAccountId: userJson.sub,
+          },
+        },
+        select: { userId: true },
+      });
+      if (existingAccount && existingAccount.userId !== stateRecord.userId) {
+        throw new Error('This Google account is already linked to another FlowForge user.');
+      }
+
+      const encAccess = encryptSecret(tokenJson.access_token, env.ENCRYPTION_KEY);
+      const encRefresh = tokenJson.refresh_token
+        ? encryptSecret(tokenJson.refresh_token, env.ENCRYPTION_KEY)
+        : null;
+
+      await prisma.emailChangeRequest.update({
+        where: { id: emailReq.id },
+        data: {
+          linkGoogle: true,
+          googleAccountId: userJson.sub,
+          googleEmail: userJson.email.toLowerCase(),
+          emailVerifiedAt: new Date(),
+          googleAccessTokenEnc: encAccess.encryptedData,
+          googleAccessTokenIv: encAccess.iv,
+          googleAccessTokenTag: encAccess.authTag,
+          ...(encRefresh
+            ? {
+                googleRefreshTokenEnc: encRefresh.encryptedData,
+                googleRefreshTokenIv: encRefresh.iv,
+                googleRefreshTokenTag: encRefresh.authTag,
+              }
+            : {}),
+        },
+      });
+
+      res.redirect(
+        `${env.CORS_ORIGIN}/settings?email_change_request=${encodeURIComponent(emailReq.id)}&google_verified=1`,
+      );
+    } catch (err) {
+      const msg = (err as Error)?.message ?? 'google_link_failed';
+      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=${encodeURIComponent(msg)}`);
+    }
+  });
+
   return router;
 }

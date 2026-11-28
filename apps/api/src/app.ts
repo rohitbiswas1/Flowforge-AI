@@ -17,6 +17,7 @@ import { createDashboardRouter } from './routes/dashboard.js';
 import { createWebhooksRouter } from './routes/webhooks.js';
 import { createAiRouter } from './routes/ai.js';
 import { createOAuthCallbackRouter, createOAuthWorkspaceRouter } from './routes/oauth.js';
+import { createAccountEmailRouter } from './routes/account-email.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -60,6 +61,7 @@ export function createApp(env: AppEnv): Express {
   const requireAuth = createAuthMiddleware(env.AUTH_SECRET);
 
   app.use('/api/v1/auth', createAuthRouter(env.AUTH_SECRET, requireAuth));
+  app.use('/api/v1/auth', createAccountEmailRouter(env, requireAuth));
   app.use('/api/v1/workspaces', createWorkspacesRouter(requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/credentials', createCredentialsRouter(env, requireAuth));
