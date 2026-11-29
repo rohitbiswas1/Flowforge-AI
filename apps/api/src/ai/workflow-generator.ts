@@ -9,11 +9,13 @@ import {
   WorkflowGraphSchema,
   type AiLanguage,
   type AiModelOutput,
+  type DiagnosticFinding,
   type WorkflowEdge,
   type WorkflowGraph,
   type WorkflowNode,
 } from '@flowforge/shared';
 import { assertSafeOutboundUrl } from '../engine/ssrf.js';
+import { redactSecrets } from '../engine/redact.js';
 import { ApiError } from '../middleware/error.js';
 import { generateJsonWithGemini, type GeminiUsage } from './gemini-client.js';
 
@@ -424,6 +426,113 @@ export async function editWorkflowWithAi(
     unsupportedRequests: result.parsed.unsupportedRequests,
     changeSummary: result.parsed.changeSummary,
     diff: computeGraphDiff(input.currentGraph, result.graph),
+    meta: {
+      model: result.model,
+      latencyMs: result.latencyMs,
+      usage: result.usage,
+      repairAttempts: result.repairAttempts,
+      validationLatencyMs: result.validationLatencyMs,
+    },
+  };
+}
+
+export async function repairWorkflowWithAi(
+  input: {
+    currentGraph: WorkflowGraph;
+    findings: DiagnosticFinding[];
+    redactedLogs?: string[];
+    language?: AiLanguage;
+    model?: string;
+    apiKey: string;
+    timeoutMs?: number;
+    maxOutputTokens?: number;
+  },
+  customCaller?: GeminiCaller,
+): Promise<EditWorkflowProposal> {
+  const caller: GeminiCaller =
+    customCaller ??
+    ((sys, usr) =>
+      generateJsonWithGemini(sys, usr, {
+        apiKey: input.apiKey,
+        model: input.model || 'gemini-2.5-flash',
+        timeoutMs: input.timeoutMs,
+        maxOutputTokens: input.maxOutputTokens,
+      }));
+
+  const detected =
+    input.language && input.language !== 'auto'
+      ? input.language
+      : detectPromptLanguage(input.currentGraph.name || 'en');
+
+  const safeGraph = redactSecrets({
+    name: input.currentGraph.name,
+    description: input.currentGraph.description,
+    nodes: input.currentGraph.nodes.map((n) => ({
+      id: n.id,
+      type: n.type,
+      label: n.label,
+      config: n.config,
+    })),
+    edges: input.currentGraph.edges,
+  });
+
+  const safeFindings = redactSecrets(
+    input.findings.map((f) => ({
+      code: f.code,
+      severity: f.severity,
+      affectedNodeId: f.affectedNodeId,
+      rootCause: f.rootCause,
+      evidence: f.evidence,
+      recommendedSolution: f.recommendedSolution,
+    })),
+  );
+
+  const safeLogs = (input.redactedLogs ?? []).slice(0, 20).map((l) => String(redactSecrets(l)).slice(0, 300));
+
+  const systemPrompt = buildRegistrySpecPrompt();
+  const userPrompt = [
+    `Target language hint: ${detected}`,
+    'Repair the following workflow graph to resolve all diagnosed issues.',
+    'Preserve existing node IDs and valid configurations wherever possible. Never embed more than 10 literal records; use data_generator + assert_data for bulk datasets.',
+    'Existing Workflow Graph (credentials stripped):',
+    JSON.stringify(safeGraph),
+    'Diagnostic Findings:',
+    JSON.stringify(safeFindings),
+    ...(safeLogs.length > 0 ? ['Redacted Execution Logs:', JSON.stringify(safeLogs)] : []),
+  ].join('\n');
+
+  const result = await runWithBoundedRepair(caller, systemPrompt, userPrompt);
+
+  // Re-attach existing credentialIds by node ID so user credentials are preserved
+  const prevCredById = new Map(
+    input.currentGraph.nodes
+      .filter((n) => n.credentialId)
+      .map((n) => [n.id, n.credentialId!]),
+  );
+  const repairedNodes = result.graph.nodes.map((n) => ({
+    ...n,
+    credentialId: n.credentialId ?? prevCredById.get(n.id),
+  }));
+  const repairedGraph: WorkflowGraph = { ...result.graph, nodes: repairedNodes };
+
+  const nodeExplanations: Record<string, string> = {};
+  for (const n of result.parsed.nodes) {
+    nodeExplanations[n.id] = n.explanation || getNodeDefinition(n.type)?.description || '';
+  }
+
+  return {
+    graph: repairedGraph,
+    detectedLanguage: result.parsed.detectedLanguage || detected,
+    explanation: result.parsed.explanation,
+    nodeExplanations,
+    requiredCredentials: result.parsed.requiredCredentials,
+    missingParameters: result.parsed.missingParameters,
+    clarificationQuestions: result.parsed.clarificationQuestions,
+    warnings: Array.from(new Set(result.warnings)),
+    assumptions: result.parsed.assumptions,
+    unsupportedRequests: result.parsed.unsupportedRequests,
+    changeSummary: result.parsed.changeSummary,
+    diff: computeGraphDiff(input.currentGraph, repairedGraph),
     meta: {
       model: result.model,
       latencyMs: result.latencyMs,

@@ -63,6 +63,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [wsMenuOpen, setWsMenuOpen] = React.useState(false);
   const [notifOpen, setNotifOpen] = React.useState(false);
+  const [notifications, setNotifications] = React.useState<
+    Array<{
+      id: string;
+      title: string;
+      message: string;
+      severity: string;
+      executionId?: string | null;
+      readAt?: string | null;
+      createdAt: string;
+    }>
+  >([]);
+  const [unreadCount, setUnreadCount] = React.useState(0);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [cmdQuery, setCmdQuery] = React.useState('');
 
@@ -83,6 +95,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  const loadNotifications = React.useCallback(async () => {
+    if (!activeWorkspace) return;
+    try {
+      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/notifications`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const body = (await res.json()) as {
+          notifications: typeof notifications;
+          unreadCount: number;
+        };
+        setNotifications(body.notifications ?? []);
+        setUnreadCount(body.unreadCount ?? 0);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [activeWorkspace]);
+
+  React.useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  async function handleMarkAllRead() {
+    if (!activeWorkspace) return;
+    await fetch(`/api/backend/workspaces/${activeWorkspace.id}/notifications/read-all`, {
+      method: 'POST',
+    });
+    await loadNotifications();
+  }
 
   const breadcrumbs = React.useMemo(() => {
     const parts = pathname.split('/').filter(Boolean);
@@ -364,16 +407,63 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 variant="ghost"
                 size="icon"
                 aria-label="Notifications"
-                onClick={() => setNotifOpen((p) => !p)}
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  if (next) void loadNotifications();
+                }}
               >
                 <Bell className="h-4 w-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-500" />
+                )}
               </Button>
               {notifOpen && (
-                <div className="absolute right-0 top-10 z-50 w-64 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl">
-                  <p className="text-xs font-medium">Notifications</p>
-                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">
-                    No notifications yet. Execution alerts will appear here in Phase 4.
-                  </p>
+                <div className="absolute right-0 top-10 z-50 w-80 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold">
+                      Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
+                    </p>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkAllRead()}
+                        className="text-[11px] text-violet-400 hover:underline"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="mt-2 text-xs text-[var(--text-muted)]">
+                      No failure notifications yet.
+                    </p>
+                  ) : (
+                    <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                      {notifications.slice(0, 10).map((n) => (
+                        <div
+                          key={n.id}
+                          className={`rounded border border-[var(--border)] p-2 text-xs ${
+                            n.readAt ? 'opacity-70' : 'bg-[var(--surface-elevated)]'
+                          }`}
+                        >
+                          <p className="font-medium text-rose-400">{n.title}</p>
+                          <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                            {n.message}
+                          </p>
+                          {n.executionId && (
+                            <Link
+                              href={`/executions/${n.executionId}`}
+                              onClick={() => setNotifOpen(false)}
+                              className="mt-1 inline-block text-[10px] text-violet-400 hover:underline"
+                            >
+                              Inspect execution →
+                            </Link>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

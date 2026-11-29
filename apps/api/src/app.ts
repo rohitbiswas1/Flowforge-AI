@@ -18,6 +18,8 @@ import { createWebhooksRouter } from './routes/webhooks.js';
 import { createAiRouter } from './routes/ai.js';
 import { createOAuthCallbackRouter, createOAuthWorkspaceRouter } from './routes/oauth.js';
 import { createAccountEmailRouter } from './routes/account-email.js';
+import { createDoctorRouter } from './routes/doctor.js';
+import { createNotificationsRouter } from './routes/notifications.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -70,6 +72,8 @@ export function createApp(env: AppEnv): Express {
   app.use('/api/v1/workspaces/:workspaceId/executions', createExecutionsRouter(env.ENCRYPTION_KEY, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/dashboard', createDashboardRouter(requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/ai', createAiRouter(env, requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/doctor', createDoctorRouter(env, requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/notifications', createNotificationsRouter(requireAuth));
   app.use('/api/v1/oauth', createOAuthCallbackRouter(env));
   app.use('/api/v1/templates', createTemplatesRouter(requireAuth));
   app.use('/api/v1/webhooks', createWebhooksRouter());

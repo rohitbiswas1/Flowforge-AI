@@ -3,7 +3,13 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, RotateCcw, Square } from 'lucide-react';
+import { ArrowLeft, RotateCcw, Square, Stethoscope } from 'lucide-react';
+import type { WorkflowDiagnosticReport, WorkflowGraph } from '@flowforge/shared';
+import {
+  DoctorModal,
+  type ExplainerReport,
+  type RepairProposal,
+} from '@/components/editor/doctor-simulation-modals';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,13 +34,14 @@ interface ExecutionDetail {
   id: string;
   status: string;
   triggerType: string;
+  isSimulation?: boolean;
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
   errorMessage: string | null;
   cancellationReason: string | null;
   resultJson: unknown;
-  workflow: { id: string; name: string };
+  workflow: { id: string; name: string; privacyMode?: boolean; revision?: number };
   workflowVersion: { id: string; version: number };
   nodeExecutions: NodeExecutionDetail[];
 }
@@ -45,6 +52,14 @@ export default function ExecutionDetailPage() {
   const { activeWorkspace, toast } = useApp();
   const [execution, setExecution] = React.useState<ExecutionDetail | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [doctorOpen, setDoctorOpen] = React.useState(false);
+  const [doctorLoading, setDoctorLoading] = React.useState(false);
+  const [doctorReport, setDoctorReport] = React.useState<WorkflowDiagnosticReport | null>(null);
+  const [explainer, setExplainer] = React.useState<ExplainerReport | null>(null);
+  const [explainerLang, setExplainerLang] = React.useState<'en' | 'hi' | 'bn'>('en');
+  const [repairLoading, setRepairLoading] = React.useState(false);
+  const [repairProposal, setRepairProposal] = React.useState<RepairProposal | null>(null);
+  const [repairError, setRepairError] = React.useState<string | null>(null);
 
   const loadDetail = React.useCallback(async () => {
     if (!activeWorkspace || !params.id) return;
@@ -109,6 +124,98 @@ export default function ExecutionDetailPage() {
     }
   }
 
+  async function handleDiagnose(lang: 'en' | 'hi' | 'bn' = explainerLang) {
+    if (!activeWorkspace || !execution) return;
+    setDoctorOpen(true);
+    setDoctorLoading(true);
+    setRepairProposal(null);
+    setRepairError(null);
+    try {
+      const [diagRes, expRes] = await Promise.all([
+        fetch(`/api/backend/workspaces/${activeWorkspace.id}/doctor/diagnose`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workflowId: execution.workflow.id, executionId: execution.id }),
+        }),
+        fetch(`/api/backend/workspaces/${activeWorkspace.id}/doctor/explain`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workflowId: execution.workflow.id, language: lang }),
+        }),
+      ]);
+      if (diagRes.ok) {
+        const b = (await diagRes.json()) as { report: WorkflowDiagnosticReport };
+        setDoctorReport(b.report);
+      }
+      if (expRes.ok) {
+        const b = (await expRes.json()) as { explanation: ExplainerReport };
+        setExplainer(b.explanation);
+      }
+    } finally {
+      setDoctorLoading(false);
+    }
+  }
+
+  async function handleRequestRepair(privacyConsent: boolean) {
+    if (!activeWorkspace || !execution) return;
+    setRepairLoading(true);
+    setRepairError(null);
+    try {
+      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/doctor/repair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workflowId: execution.workflow.id,
+          executionId: execution.id,
+          allowAiWithPrivacyConsent: privacyConsent,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        proposal?: RepairProposal;
+        error?: { message?: string };
+      };
+      if (!res.ok || !body.proposal) {
+        setRepairError(body.error?.message ?? 'Failed to generate AI repair.');
+        return;
+      }
+      setRepairProposal(body.proposal);
+    } finally {
+      setRepairLoading(false);
+    }
+  }
+
+  async function handleApplyRepair(repairedGraph: WorkflowGraph) {
+    if (!activeWorkspace || !execution) return;
+    const wfRes = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/workflows/${execution.workflow.id}`,
+      { cache: 'no-store' },
+    );
+    if (!wfRes.ok) {
+      toast('Could not load latest workflow revision.', 'error');
+      return;
+    }
+    const wfBody = (await wfRes.json()) as { workflow: { revision: number } };
+    const saveRes = await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/workflows/${execution.workflow.id}/draft`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          revision: wfBody.workflow.revision,
+          name: repairedGraph.name,
+          description: repairedGraph.description ?? null,
+          draftGraphJson: repairedGraph,
+        }),
+      },
+    );
+    if (!saveRes.ok) {
+      toast('Revision conflict or validation error while saving repair.', 'error');
+      return;
+    }
+    setDoctorOpen(false);
+    toast('Repair saved to workflow draft. Open in Editor to review and run.', 'success');
+  }
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl space-y-4">
@@ -154,6 +261,9 @@ export default function ExecutionDetailPage() {
               >
                 {execution.status}
               </Badge>
+              {(execution.isSimulation || execution.triggerType === 'SIMULATION') && (
+                <Badge tone="amber">SIMULATION</Badge>
+              )}
             </div>
             <p className="text-xs text-[var(--text-muted)]">
               Execution {execution.id.slice(0, 8)} • Version v{execution.workflowVersion.version} •
@@ -169,6 +279,9 @@ export default function ExecutionDetailPage() {
               <Square className="h-3.5 w-3.5" /> Cancel
             </Button>
           )}
+          <Button variant="outline" size="sm" onClick={() => void handleDiagnose()}>
+            <Stethoscope className="h-3.5 w-3.5 text-emerald-400" /> Diagnose &amp; Repair
+          </Button>
           <Button variant="outline" size="sm" onClick={handleRetry}>
             <RotateCcw className="h-3.5 w-3.5" /> Retry
           </Button>
@@ -246,6 +359,25 @@ export default function ExecutionDetailPage() {
           </Card>
         ))}
       </div>
+
+      <DoctorModal
+        open={doctorOpen}
+        onClose={() => setDoctorOpen(false)}
+        loading={doctorLoading}
+        report={doctorReport}
+        explainer={explainer}
+        explainerLang={explainerLang}
+        onChangeExplainerLang={(lang) => {
+          setExplainerLang(lang);
+          void handleDiagnose(lang);
+        }}
+        privacyMode={Boolean(execution.workflow.privacyMode)}
+        repairLoading={repairLoading}
+        repairProposal={repairProposal}
+        repairError={repairError}
+        onRequestRepair={(consent) => void handleRequestRepair(consent)}
+        onApplyRepair={(g) => void handleApplyRepair(g)}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { ExecutionStatus, prisma, WorkflowStatus, WorkspaceRole } from '@flowforge/database';
 import { requireWorkspaceRole } from '../middleware/auth.js';
+import { computeWorkspaceAnalytics } from '../services/analytics.js';
 
 export function createDashboardRouter(
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
@@ -66,6 +67,16 @@ export function createDashboardRouter(
           hasRunExecution: totalExecutions > 0,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/analytics', requireWorkspaceRole(WorkspaceRole.VIEWER), async (req, res, next) => {
+    try {
+      const workspaceId = req.workspace!.workspaceId;
+      const analytics = await computeWorkspaceAnalytics(workspaceId);
+      res.json({ analytics });
     } catch (err) {
       next(err);
     }

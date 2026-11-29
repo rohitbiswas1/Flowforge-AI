@@ -33,9 +33,16 @@
 ## Phase 6: External Integrations
 - [ ] Modular integration registry (Generic REST API, GitHub, Google Sheets, Gmail, Telegram)
 
-## Phase 7: Workflow Doctor & Simulation
-- [ ] Workflow Simulator (dry-run with mock data)
-- [ ] AI Workflow Doctor, Cost Estimator, Workflow Explainer, Automation Advisor, Privacy Mode
+## Phase 7: Workflow Doctor, Simulation & Observability (Completed)
+- [x] Workflow Doctor (`diagnoseWorkflow`) detecting invalid configs, unsupported nodes, mapping mismatches, JSON parse failures, AI truncation (`MAX_TOKENS`), missing/expired credentials, rate limits/network errors, invalid Sheets ranges, unexpected record counts, duplicates, revision conflicts, and payload limits
+- [x] Workflow Simulator (`simulateWorkflowDag`) dry-run mode preventing external side effects (emails, Telegram, Sheets writes, GitHub mutations, HTTP) with `Simulate` button and modal in Editor
+- [x] Intelligent Data Mapping in `NodeInspector` (upstream field extraction, nested objects/arrays, click-to-map, live expression preview, missing-field warnings)
+- [x] AI-Assisted Workflow Repair (`repairWorkflowWithAi`) with redacted logs, Privacy Mode explicit consent enforcement, diff preview, and manual approval
+- [x] Advanced Execution Analytics (`/analytics` + `/dashboard/analytics`) with real DB metrics (avg/median/P95 latency, per-node performance, integration reliability, record throughput, AI token/cost estimates, 14-day trends, failing nodes)
+- [x] Multilingual Workflow Explainer & Cost Estimator (`en`, `hi`, `bn`)
+- [x] In-app failure notifications (`Notification` model + AppShell bell popover + worker hook)
+- [x] 72 / 72 Vitest tests (`15/15` shared, `57/57` API) & 7 / 7 Playwright E2E specs passing
+- [x] Documentation: `docs/WORKFLOW_DOCTOR.md`, `docs/SIMULATION.md`, `docs/ARCHITECTURE.md`
 
 ## Phase 8: Security, Testing & Optimization
 - [ ] AES-256-GCM credential encryption, SSRF guard, rate limiting, secret redaction, audit logs

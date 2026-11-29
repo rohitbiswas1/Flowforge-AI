@@ -87,7 +87,8 @@ flowchart LR
   - Structured JSON output validated strictly against `WorkflowGraphSchema` (Zod).
   - Prompt-injection defenses: user natural-language prompts are isolated from system instructions, and generated workflows are **never** auto-activated or executed without user review.
   - **Privacy Mode:** Workflows marked private bypass external AI calls completely.
-- **Features:** Natural-language workflow builder (English, Hindi, Bengali), AI Workflow Doctor, Cost Estimator, Workflow Explainer, and Automation Advisor.
+- **Features:** Natural-language workflow builder (English, Hindi, Bengali), AI Workflow Doctor (`services/workflow-doctor.ts`), AI-assisted diff-preview repair, Cost Estimator & Multilingual Workflow Explainer (`services/workflow-explainer.ts`), and Workflow Simulator (`engine/simulator.ts`).
+- **Observability & Notifications:** Workspace analytics (`services/analytics.ts`) computing percentiles, record throughput, and integration reliability from `Execution` / `NodeExecution` (excluding `isSimulation: true` runs), plus in-app failure notifications (`Notification` model).
 
 ### 4.5 Security & Session Architecture
 - **Authentication (Auth.js v5 + BFF Proxy):**

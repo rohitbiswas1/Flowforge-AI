@@ -133,8 +133,9 @@ model Workspace {
   executions   Execution[]
   credentials  Credential[]
   integrations Integration[]
-  schedules    Schedule[]
-  auditLogs    AuditLog[]
+  schedules     Schedule[]
+  auditLogs     AuditLog[]
+  notifications Notification[]
 
   @@index([slug])
 }
@@ -174,8 +175,9 @@ model Workflow {
   createdBy  User              @relation("WorkflowCreator", fields: [createdById], references: [id], onDelete: Restrict)
   versions   WorkflowVersion[]
   executions Execution[]
-  schedules  Schedule[]
-  webhooks   WebhookEndpoint[]
+  schedules     Schedule[]
+  webhooks      WebhookEndpoint[]
+  notifications Notification[]
 
   @@index([workspaceId, status])
   @@index([workspaceId, updatedAt])
@@ -242,6 +244,7 @@ model Execution {
   triggeredById      String?         @db.Uuid
   status             ExecutionStatus @default(QUEUED)
   triggerType        String          @default("manual")
+  isSimulation       Boolean         @default(false)
   idempotencyKey     String?
   cancellationReason String?
   outboxEnqueuedAt   DateTime?
@@ -260,8 +263,29 @@ model Execution {
 
   @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, startedAt])
+  @@index([workspaceId, isSimulation, startedAt])
   @@index([workflowId, startedAt])
   @@index([workspaceId, status])
+}
+
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  workflowId  String?   @db.Uuid
+  executionId String?   @db.Uuid
+  type        String    @default("EXECUTION_FAILED")
+  severity    String    @default("error")
+  title       String
+  message     String    @db.Text
+  metadata    Json?
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow  Workflow? @relation(fields: [workflowId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, readAt])
 }
 
 model NodeExecution {

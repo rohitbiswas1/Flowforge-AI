@@ -5,11 +5,15 @@ import {
   CreateVersionSchema,
   CreateWorkflowSchema,
   SaveDraftSchema,
+  SimulateWorkflowRequestSchema,
   UpdateWorkflowSchema,
   validateWorkflowGraph,
+  WorkflowGraphSchema,
   type WorkflowEdge,
+  type WorkflowGraph,
   type WorkflowNode,
 } from '@flowforge/shared';
+import { simulateWorkflowDag } from '../engine/simulator.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { syncWorkflowSchedules } from '../queue/scheduler.js';
@@ -373,6 +377,15 @@ export function createWorkflowsRouter(
         }
 
         if (existing.revision !== data.revision) {
+          await recordAuditLog({
+            workspaceId,
+            userId: req.authUser!.id,
+            action: 'workflow.revision_conflict',
+            resourceType: 'workflow',
+            resourceId: existing.id,
+            details: { clientRevision: data.revision, serverRevision: existing.revision },
+            ipAddress: req.ip,
+          });
           throw new ApiError(
             409,
             'REVISION_CONFLICT',
@@ -809,6 +822,83 @@ export function createWorkflowsRouter(
             });
 
         res.json({ webhook: endpoint, secret: rawSecret });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Safe dry-run simulation (no external side effects)
+  router.post(
+    '/:workflowId/simulate',
+    requireWorkspaceRole(WorkspaceRole.VIEWER),
+    async (req, res, next) => {
+      try {
+        const data = SimulateWorkflowRequestSchema.parse(req.body ?? {});
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const workflow = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+          include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+        });
+        if (!workflow) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const rawGraph = data.graph ?? workflow.draftGraphJson ?? workflow.versions[0]?.graphJson;
+        const parsedGraph = WorkflowGraphSchema.safeParse(rawGraph);
+        if (!parsedGraph.success) {
+          throw new ApiError(400, 'INVALID_GRAPH', 'Workflow graph is invalid and cannot be simulated.');
+        }
+
+        const simulation = await simulateWorkflowDag({
+          graph: parsedGraph.data as WorkflowGraph,
+          sampleInput: data.sampleInput,
+          mockOverrides: data.mockOverrides,
+        });
+
+        let persistedExecutionId: string | undefined;
+        if (data.persistSimulation && workflow.versions[0]) {
+          const exec = await prisma.execution.create({
+            data: {
+              workspaceId,
+              workflowId: workflow.id,
+              workflowVersionId: workflow.versions[0].id,
+              triggeredById: req.authUser!.id,
+              status: simulation.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED',
+              triggerType: 'SIMULATION',
+              isSimulation: true,
+              startedAt: new Date(simulation.startedAt),
+              finishedAt: new Date(simulation.finishedAt),
+              durationMs: Math.round(simulation.durationMs),
+              errorMessage: simulation.validationFailures[0] ?? null,
+              resultJson: simulation.finalOutput as Prisma.InputJsonValue,
+              metadata: {
+                isSimulation: true,
+                expectedRecordCount: simulation.expectedRecordCount,
+                estimatedDurationMs: simulation.estimatedDurationMs,
+                estimatedApiCalls: simulation.estimatedApiCalls,
+                estimatedAiTokens: simulation.estimatedAiTokens,
+              } as Prisma.InputJsonValue,
+              nodeExecutions: {
+                create: simulation.nodeResults.map((nr) => ({
+                  nodeKey: nr.nodeId,
+                  nodeType: nr.nodeType,
+                  status: nr.status,
+                  durationMs: Math.round(nr.durationMs),
+                  inputJson: nr.input as Prisma.InputJsonValue,
+                  outputJson: nr.output as Prisma.InputJsonValue,
+                  errorJson: nr.errorMessage ? { message: nr.errorMessage } : undefined,
+                  logsJson: nr.warnings.map((w) => ({ level: 'warn', message: w })),
+                })),
+              },
+            },
+          });
+          persistedExecutionId = exec.id;
+        }
+
+        res.json({ simulation, executionId: persistedExecutionId });
       } catch (err) {
         next(err);
       }

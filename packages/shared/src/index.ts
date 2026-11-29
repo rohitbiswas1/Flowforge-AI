@@ -242,6 +242,8 @@ export * from './nodes.js';
 export * from './validation.js';
 export * from './portable.js';
 export * from './ai.js';
+export * from './doctor.js';
+export * from './mapping.js';
 export * from './integrations/types.js';
 export * from './integrations/registry.js';
 export * from './integrations/nodes.js';

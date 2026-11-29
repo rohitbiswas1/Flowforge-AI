@@ -25,6 +25,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  FlaskConical,
   GitBranch,
   Play,
   Redo2,
@@ -34,19 +35,30 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Stethoscope,
   Undo2,
   Upload,
 } from 'lucide-react';
 import { AiWorkflowModal, type AiProposal } from '@/components/ai/ai-workflow-modal';
 import {
   exportWorkflowToPortable,
+  getKnownUpstreamSample,
   getNodeDefinition,
   parsePortableWorkflow,
   validateWorkflowGraph,
   type GraphValidationResult,
+  type WorkflowDiagnosticReport,
   type WorkflowEdge,
+  type WorkflowGraph,
   type WorkflowNode,
 } from '@flowforge/shared';
+import {
+  DoctorModal,
+  SimulationModal,
+  type ExplainerReport,
+  type RepairProposal,
+  type SimulationReport,
+} from './doctor-simulation-modals';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -198,6 +210,17 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
   const [writeConfirmOpen, setWriteConfirmOpen] = React.useState(false);
   const [aiModalOpen, setAiModalOpen] = React.useState(false);
+  const [simModalOpen, setSimModalOpen] = React.useState(false);
+  const [simLoading, setSimLoading] = React.useState(false);
+  const [simResult, setSimResult] = React.useState<SimulationReport | null>(null);
+  const [doctorModalOpen, setDoctorModalOpen] = React.useState(false);
+  const [doctorLoading, setDoctorLoading] = React.useState(false);
+  const [doctorReport, setDoctorReport] = React.useState<WorkflowDiagnosticReport | null>(null);
+  const [explainer, setExplainer] = React.useState<ExplainerReport | null>(null);
+  const [explainerLang, setExplainerLang] = React.useState<'en' | 'hi' | 'bn'>('en');
+  const [repairLoading, setRepairLoading] = React.useState(false);
+  const [repairProposal, setRepairProposal] = React.useState<RepairProposal | null>(null);
+  const [repairError, setRepairError] = React.useState<string | null>(null);
 
   const reactFlowRef = React.useRef(reactFlow);
   reactFlowRef.current = reactFlow;
@@ -828,6 +851,121 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     };
   }, [activeExecutionId, activeWorkspaceId, setEdges, setNodes, toast]);
 
+  function buildFullGraph(): WorkflowGraph {
+    return {
+      name: workflowName.trim() || 'Untitled Workflow',
+      description: workflowDesc ?? undefined,
+      privacyMode,
+      nodes: currentGraph.nodes,
+      edges: currentGraph.edges,
+    };
+  }
+
+  async function handleRunSimulation() {
+    if (!activeWorkspaceId) return;
+    setSimModalOpen(true);
+    setSimLoading(true);
+    try {
+      const res = await fetch(
+        `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}/simulate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ graph: buildFullGraph() }),
+        },
+      );
+      if (res.ok) {
+        const body = (await res.json()) as { simulation: SimulationReport };
+        setSimResult(body.simulation);
+      } else {
+        toast('Simulation failed to start.', 'error');
+      }
+    } finally {
+      setSimLoading(false);
+    }
+  }
+
+  async function handleOpenDoctor(lang: 'en' | 'hi' | 'bn' = explainerLang) {
+    if (!activeWorkspaceId) return;
+    setDoctorModalOpen(true);
+    setDoctorLoading(true);
+    setRepairProposal(null);
+    setRepairError(null);
+    try {
+      const fullGraph = buildFullGraph();
+      const [diagRes, expRes] = await Promise.all([
+        fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/diagnose`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workflowId, graph: fullGraph }),
+        }),
+        fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/explain`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workflowId, graph: fullGraph, language: lang }),
+        }),
+      ]);
+      if (diagRes.ok) {
+        const b = (await diagRes.json()) as { report: WorkflowDiagnosticReport };
+        setDoctorReport(b.report);
+      }
+      if (expRes.ok) {
+        const b = (await expRes.json()) as { explanation: ExplainerReport };
+        setExplainer(b.explanation);
+      }
+    } finally {
+      setDoctorLoading(false);
+    }
+  }
+
+  async function handleChangeExplainerLang(lang: 'en' | 'hi' | 'bn') {
+    setExplainerLang(lang);
+    if (!activeWorkspaceId) return;
+    const res = await fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/explain`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workflowId, graph: buildFullGraph(), language: lang }),
+    });
+    if (res.ok) {
+      const b = (await res.json()) as { explanation: ExplainerReport };
+      setExplainer(b.explanation);
+    }
+  }
+
+  async function handleRequestRepair(privacyConsent: boolean) {
+    if (!activeWorkspaceId) return;
+    setRepairLoading(true);
+    setRepairError(null);
+    try {
+      const res = await fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/repair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workflowId,
+          graph: buildFullGraph(),
+          allowAiWithPrivacyConsent: privacyConsent,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        proposal?: RepairProposal;
+        error?: { message?: string };
+      };
+      if (!res.ok || !body.proposal) {
+        setRepairError(body.error?.message ?? 'Failed to generate AI repair.');
+        return;
+      }
+      setRepairProposal(body.proposal);
+    } finally {
+      setRepairLoading(false);
+    }
+  }
+
+  function handleApplyRepair(repairedGraph: WorkflowGraph) {
+    applyGraphToCanvas(repairedGraph.nodes, repairedGraph.edges, true);
+    setDoctorModalOpen(false);
+    toast('Applied AI repair to draft. Review and save when ready.', 'success');
+  }
+
   async function executeWorkflowRun(skipConfirm = false) {
     if (!activeWorkspaceId || readOnly) return;
     if (!validation.valid) {
@@ -1030,6 +1168,26 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           <Button
             variant="outline"
             size="sm"
+            disabled={nodes.length === 0}
+            onClick={() => void handleOpenDoctor()}
+          >
+            <Stethoscope className="h-3.5 w-3.5 text-emerald-400" />
+            Doctor
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={nodes.length === 0}
+            onClick={() => void handleRunSimulation()}
+          >
+            <FlaskConical className="h-3.5 w-3.5 text-amber-400" />
+            Simulate
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
             disabled={readOnly}
             onClick={() => setAiModalOpen(true)}
           >
@@ -1164,6 +1322,24 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         <NodeInspector
           node={selectedNode}
           credentials={credentials}
+          upstreamSamples={
+            selectedNode
+              ? currentGraph.edges
+                  .filter((e) => e.target === selectedNode.id)
+                  .map((e) => {
+                    const src = currentGraph.nodes.find((n) => n.id === e.source);
+                    if (!src) return null;
+                    const simNode = simResult?.nodeResults.find((nr) => nr.nodeId === src.id);
+                    return {
+                      nodeId: src.id,
+                      label: src.label,
+                      nodeType: src.type,
+                      sample: simNode?.output ?? getKnownUpstreamSample(src.type),
+                    };
+                  })
+                  .filter((x): x is { nodeId: string; label: string; nodeType: string; sample: unknown } => Boolean(x))
+              : []
+          }
           readOnly={readOnly}
           onChangeLabel={(nodeId, label) => {
             const nextNodes = currentGraph.nodes.map((n) =>
@@ -1429,6 +1605,30 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           setTimeout(() => reactFlow.fitView({ duration: 250, padding: 0.2 }), 50);
           toast('AI workflow proposal applied to canvas (draft)', 'success');
         }}
+      />
+
+      <SimulationModal
+        open={simModalOpen}
+        onClose={() => setSimModalOpen(false)}
+        loading={simLoading}
+        simulation={simResult}
+        onRerun={() => void handleRunSimulation()}
+      />
+
+      <DoctorModal
+        open={doctorModalOpen}
+        onClose={() => setDoctorModalOpen(false)}
+        loading={doctorLoading}
+        report={doctorReport}
+        explainer={explainer}
+        explainerLang={explainerLang}
+        onChangeExplainerLang={(lang) => void handleChangeExplainerLang(lang)}
+        privacyMode={privacyMode}
+        repairLoading={repairLoading}
+        repairProposal={repairProposal}
+        repairError={repairError}
+        onRequestRepair={(consent) => void handleRequestRepair(consent)}
+        onApplyRepair={handleApplyRepair}
       />
     </div>
   );

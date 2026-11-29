@@ -133,6 +133,33 @@ export async function processExecutionById(
         resultJson: result.results as object,
       },
     });
+
+    if (result.status === 'FAILED' || result.status === 'TIMED_OUT') {
+      try {
+        const ws = await prisma.workspace.findUnique({
+          where: { id: execution.workspaceId },
+          select: { settings: true },
+        });
+        const settings = (ws?.settings && typeof ws.settings === 'object'
+          ? (ws.settings as Record<string, unknown>)
+          : {});
+        if (settings.failureNotificationsEnabled !== false) {
+          await prisma.notification.create({
+            data: {
+              workspaceId: execution.workspaceId,
+              workflowId: execution.workflowId,
+              executionId: execution.id,
+              type: 'EXECUTION_FAILED',
+              severity: result.status === 'TIMED_OUT' ? 'critical' : 'error',
+              title: `Execution ${result.status.toLowerCase()}`,
+              message: result.errorMessage ?? 'Workflow execution failed.',
+            },
+          });
+        }
+      } catch {
+        // Never fail execution cleanup if notification creation fails
+      }
+    }
   } finally {
     runningControllers.delete(executionId);
   }

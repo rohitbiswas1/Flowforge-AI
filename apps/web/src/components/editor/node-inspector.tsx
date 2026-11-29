@@ -2,7 +2,13 @@
 
 import * as React from 'react';
 import { Copy, KeyRound, Trash2 } from 'lucide-react';
-import { getNodeDefinition, validateNodeConfig, type NodeFieldSchema } from '@flowforge/shared';
+import {
+  extractMappableFields,
+  getNodeDefinition,
+  previewSafeExpression,
+  validateNodeConfig,
+  type NodeFieldSchema,
+} from '@flowforge/shared';
 import type { FlowCanvasNode } from './flow-node';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,6 +39,7 @@ function describeCron(cron: string): string {
 export function NodeInspector({
   node,
   credentials,
+  upstreamSamples = [],
   readOnly,
   onChangeLabel,
   onChangeConfig,
@@ -42,6 +49,7 @@ export function NodeInspector({
 }: {
   node: FlowCanvasNode | null;
   credentials: CredentialOption[];
+  upstreamSamples?: Array<{ nodeId: string; label: string; nodeType: string; sample: unknown }>;
   readOnly: boolean;
   onChangeLabel: (nodeId: string, label: string) => void;
   onChangeConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
@@ -49,6 +57,7 @@ export function NodeInspector({
   onDuplicate: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
 }) {
+  const [targetFieldName, setTargetFieldName] = React.useState<string>('');
   if (!node) {
     return (
       <aside className="hidden w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-5 lg:flex">
@@ -67,11 +76,40 @@ export function NodeInspector({
     ? credentials.filter((c) => c.provider === def.credentialProvider)
     : credentials;
 
+  const primaryUpstream = upstreamSamples[0];
+  const mappableFields = primaryUpstream ? extractMappableFields(primaryUpstream.sample) : [];
+  const defaultMapField =
+    def?.fields.find((f) => ['valuesJson', 'messageTemplate', 'prompt', 'leftOperand'].includes(f.name))
+      ?.name ??
+    def?.fields.find((f) => f.type === 'text' || f.type === 'textarea' || f.type === 'json')?.name ??
+    '';
+  const activeMapTarget = targetFieldName || defaultMapField;
+
+  const activeTemplateVal = activeMapTarget ? String(node.data.config[activeMapTarget] ?? '') : '';
+  const expressionPreview =
+    primaryUpstream && activeTemplateVal.includes('{{')
+      ? previewSafeExpression(activeTemplateVal, primaryUpstream.sample)
+      : null;
+
   function updateField(fieldName: string, value: unknown) {
     if (!node) return;
+    setTargetFieldName(fieldName);
     onChangeConfig(node.id, {
       ...node.data.config,
       [fieldName]: value,
+    });
+  }
+
+  function handleClickMapField(expression: string) {
+    if (!node || readOnly || !activeMapTarget) return;
+    const prev = String(node.data.config[activeMapTarget] ?? '');
+    const next =
+      activeMapTarget === 'valuesJson' || prev.trim() === '' || prev.trim() === '{{input}}'
+        ? expression
+        : `${prev}${prev.endsWith(' ') ? '' : ' '}${expression}`;
+    onChangeConfig(node.id, {
+      ...node.data.config,
+      [activeMapTarget]: next,
     });
   }
 
@@ -119,6 +157,54 @@ export function NodeInspector({
         {node.data.nodeType === 'schedule_trigger' && (
           <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
             Schedule Preview: {describeCron(String(node.data.config.cron ?? '0 8 * * *'))}
+          </div>
+        )}
+
+        {/* Intelligent Data Mapping */}
+        {primaryUpstream && mappableFields.length > 0 && (
+          <div className="space-y-2 border-t border-[var(--border)] pt-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                Upstream Fields ({primaryUpstream.label})
+              </p>
+              {activeMapTarget && (
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  Target: {activeMapTarget}
+                </span>
+              )}
+            </div>
+            <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
+              {mappableFields.slice(0, 20).map((f) => (
+                <button
+                  key={f.expression}
+                  type="button"
+                  disabled={readOnly}
+                  onClick={() => handleClickMapField(f.expression)}
+                  title={`${f.expression} (${f.type}) — e.g. ${f.samplePreview}`}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] hover:border-violet-500 disabled:opacity-60"
+                >
+                  <span className="font-mono">{f.path || 'input'}</span>
+                  <span className="text-[9px] text-violet-400">{f.type}</span>
+                </button>
+              ))}
+            </div>
+            {expressionPreview && (
+              <div className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] p-2 text-[10px]">
+                <p className="font-medium text-[var(--text-muted)]">
+                  Live Expression Preview ({expressionPreview.type})
+                </p>
+                <p className="mt-0.5 truncate font-mono">
+                  {typeof expressionPreview.resolved === 'object'
+                    ? JSON.stringify(expressionPreview.resolved)
+                    : String(expressionPreview.resolved ?? 'undefined')}
+                </p>
+                {expressionPreview.missingPaths.length > 0 && (
+                  <p className="mt-1 text-amber-400">
+                    Missing path(s): {expressionPreview.missingPaths.join(', ')}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
