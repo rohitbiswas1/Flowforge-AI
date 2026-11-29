@@ -53,6 +53,9 @@ const providers = [
         GitHub({
           clientId: process.env.GITHUB_CLIENT_ID!,
           clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+          // @auth/core bundled under next-auth@5.0.0-beta.25 omits GitHub's RFC 9207 issuer;
+          // GitHub returns ?iss=https://github.com/login/oauth on callback, so set it explicitly.
+          issuer: 'https://github.com/login/oauth',
         }),
       ]
     : []),

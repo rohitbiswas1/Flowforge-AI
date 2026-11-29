@@ -45,6 +45,7 @@
 - [x] Documentation: `docs/WORKFLOW_DOCTOR.md`, `docs/SIMULATION.md`, `docs/ARCHITECTURE.md`
 
 ## Phase 8.1: Final Verification & Release Audit (Completed)
+- [x] Fixed GitHub OAuth `CallbackRouteError` (`unexpected "iss" (issuer) response parameter value` expecting `https://authjs.dev` instead of `https://github.com/login/oauth`) by setting `issuer: 'https://github.com/login/oauth'` on the `GitHub` provider in `apps/web/src/auth.ts`, plus Playwright regression test (`apps/web/e2e/github-oauth.spec.ts`)
 - [x] Full repository, auth, security, reliability, performance, and frontend audit documented in `docs/FINAL_PROJECT_AUDIT.md`
 - [x] Fixed `pg_dump`/`psql` URI `?schema=` incompatibility in `scripts/backup-db.sh` and `scripts/restore-db.sh` and verified end-to-end backup/restore on an isolated test database
 - [x] Ignored and untracked `dump.rdb` in `.gitignore`; updated `README.md`, `CHANGELOG.md`, and release checklist
