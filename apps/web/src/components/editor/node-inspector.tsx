@@ -4,9 +4,12 @@ import * as React from 'react';
 import { Copy, KeyRound, Trash2 } from 'lucide-react';
 import {
   extractMappableFields,
+  getFieldMappingRule,
   getNodeDefinition,
   previewSafeExpression,
+  resolveMappedValueForField,
   validateNodeConfig,
+  type MappableField,
   type NodeFieldSchema,
 } from '@flowforge/shared';
 import type { FlowCanvasNode } from './flow-node';
@@ -58,6 +61,12 @@ export function NodeInspector({
   onDelete: (nodeId: string) => void;
 }) {
   const [targetFieldName, setTargetFieldName] = React.useState<string>('');
+  const [mappingWarning, setMappingWarning] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setTargetFieldName('');
+    setMappingWarning(null);
+  }, [node?.id]);
   if (!node) {
     return (
       <aside className="hidden w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-5 lg:flex">
@@ -84,29 +93,54 @@ export function NodeInspector({
     def?.fields.find((f) => f.type === 'text' || f.type === 'textarea' || f.type === 'json')?.name ??
     '';
   const activeMapTarget = targetFieldName || defaultMapField;
+  const activeTargetFieldDef = def?.fields.find((f) => f.name === activeMapTarget);
+  const activeFieldRule = getFieldMappingRule(activeMapTarget, activeTargetFieldDef?.type);
 
   const activeTemplateVal = activeMapTarget ? String(node.data.config[activeMapTarget] ?? '') : '';
+  const shouldPreview =
+    Boolean(primaryUpstream) &&
+    ((activeFieldRule.mode === 'path' && activeTemplateVal.trim().length > 0) ||
+      activeTemplateVal.includes('{{'));
   const expressionPreview =
-    primaryUpstream && activeTemplateVal.includes('{{')
-      ? previewSafeExpression(activeTemplateVal, primaryUpstream.sample)
+    primaryUpstream && shouldPreview
+      ? previewSafeExpression(
+          activeTemplateVal,
+          primaryUpstream.sample,
+          activeFieldRule.mode === 'path' ? 'path' : 'template',
+        )
       : null;
 
   function updateField(fieldName: string, value: unknown) {
     if (!node) return;
     setTargetFieldName(fieldName);
+    setMappingWarning(null);
     onChangeConfig(node.id, {
       ...node.data.config,
       [fieldName]: value,
     });
   }
 
-  function handleClickMapField(expression: string) {
+  function handleClickMapField(field: MappableField) {
     if (!node || readOnly || !activeMapTarget) return;
+    const resolution = resolveMappedValueForField(
+      field,
+      activeMapTarget,
+      activeTargetFieldDef?.type,
+    );
+    if (!resolution.ok) {
+      setMappingWarning(resolution.reason);
+      return;
+    }
+    setMappingWarning(null);
     const prev = String(node.data.config[activeMapTarget] ?? '');
     const next =
-      activeMapTarget === 'valuesJson' || prev.trim() === '' || prev.trim() === '{{input}}'
-        ? expression
-        : `${prev}${prev.endsWith(' ') ? '' : ' '}${expression}`;
+      resolution.mode === 'path' ||
+      resolution.mode === 'json_path' ||
+      activeMapTarget === 'valuesJson' ||
+      prev.trim() === '' ||
+      prev.trim() === '{{input}}'
+        ? resolution.value
+        : `${prev}${prev.endsWith(' ') ? '' : ' '}${resolution.value}`;
     onChangeConfig(node.id, {
       ...node.data.config,
       [activeMapTarget]: next,
@@ -149,6 +183,10 @@ export function NodeInspector({
             field={field}
             value={node.data.config[field.name]}
             readOnly={readOnly}
+            onFocus={() => {
+              setTargetFieldName(field.name);
+              setMappingWarning(null);
+            }}
             onChange={(val) => updateField(field.name, val)}
           />
         ))}
@@ -169,7 +207,7 @@ export function NodeInspector({
               </p>
               {activeMapTarget && (
                 <span className="text-[10px] text-[var(--text-muted)]">
-                  Target: {activeMapTarget}
+                  Target: {activeMapTarget} ({activeFieldRule.mode})
                 </span>
               )}
             </div>
@@ -179,8 +217,8 @@ export function NodeInspector({
                   key={f.expression}
                   type="button"
                   disabled={readOnly}
-                  onClick={() => handleClickMapField(f.expression)}
-                  title={`${f.expression} (${f.type}) — e.g. ${f.samplePreview}`}
+                  onClick={() => handleClickMapField(f)}
+                  title={`${f.path || 'input'} (${f.type}) — e.g. ${f.samplePreview}`}
                   className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] hover:border-violet-500 disabled:opacity-60"
                 >
                   <span className="font-mono">{f.path || 'input'}</span>
@@ -188,16 +226,25 @@ export function NodeInspector({
                 </button>
               ))}
             </div>
+            {mappingWarning && (
+              <p className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                {mappingWarning}
+              </p>
+            )}
             {expressionPreview && (
               <div className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] p-2 text-[10px]">
                 <p className="font-medium text-[var(--text-muted)]">
-                  Live Expression Preview ({expressionPreview.type})
+                  Live Preview ({expressionPreview.type})
                 </p>
-                <p className="mt-0.5 truncate font-mono">
-                  {typeof expressionPreview.resolved === 'object'
-                    ? JSON.stringify(expressionPreview.resolved)
-                    : String(expressionPreview.resolved ?? 'undefined')}
-                </p>
+                {expressionPreview.error ? (
+                  <p className="mt-0.5 text-rose-400">{expressionPreview.error}</p>
+                ) : (
+                  <p className="mt-0.5 truncate font-mono">
+                    {typeof expressionPreview.resolved === 'object'
+                      ? JSON.stringify(expressionPreview.resolved)
+                      : String(expressionPreview.resolved ?? 'undefined')}
+                  </p>
+                )}
                 {expressionPreview.missingPaths.length > 0 && (
                   <p className="mt-1 text-amber-400">
                     Missing path(s): {expressionPreview.missingPaths.join(', ')}
@@ -302,11 +349,13 @@ function DynamicField({
   field,
   value,
   readOnly,
+  onFocus,
   onChange,
 }: {
   field: NodeFieldSchema;
   value: unknown;
   readOnly: boolean;
+  onFocus?: () => void;
   onChange: (value: unknown) => void;
 }) {
   const fieldId = `field-${field.name}`;
@@ -337,6 +386,7 @@ function DynamicField({
           id={fieldId}
           disabled={readOnly}
           value={String(value ?? field.options?.[0]?.value ?? '')}
+          onFocus={onFocus}
           onChange={(e) => onChange(e.target.value)}
           className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs disabled:opacity-60"
         >
@@ -362,6 +412,7 @@ function DynamicField({
           disabled={readOnly}
           placeholder={field.placeholder}
           value={String(value ?? '')}
+          onFocus={onFocus}
           onChange={(e) => onChange(e.target.value)}
           className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2 font-mono text-[11px] focus:border-violet-500 focus:outline-none disabled:opacity-60"
         />
@@ -385,6 +436,7 @@ function DynamicField({
         disabled={readOnly}
         placeholder={field.placeholder}
         value={String(value ?? '')}
+        onFocus={onFocus}
         onChange={(e) =>
           onChange(field.type === 'number' ? Number(e.target.value) : e.target.value)
         }

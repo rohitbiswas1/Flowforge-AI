@@ -124,47 +124,185 @@ export function getKnownUpstreamSample(nodeType: string): unknown {
   }
 }
 
-export function previewSafeExpression(template: string, sampleInput: unknown): {
+export type FieldMappingMode = 'path' | 'template' | 'json_path' | 'none';
+
+export interface FieldMappingRule {
+  mode: FieldMappingMode;
+  expectArray?: boolean;
+  itemFieldOnly?: boolean;
+  reason?: string;
+}
+
+const PLAIN_PATH_FIELDS = new Set([
+  'arrayPath',
+  'inputField',
+  'uniqueField',
+  'dedupeKeyField',
+  'field',
+  'nextCursorPath',
+]);
+
+const ITEM_FIELD_ONLY_PATHS = new Set(['uniqueField', 'dedupeKeyField']);
+
+const RESTRICTED_FIELD_TYPES = new Set(['number', 'boolean', 'select', 'credential']);
+
+const FORBIDDEN_PATH_SEGMENTS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'process',
+  'env',
+  'global',
+  'globalThis',
+  'require',
+  'module',
+  'eval',
+  'Function',
+]);
+
+export function getFieldMappingRule(fieldName: string, fieldType?: string): FieldMappingRule {
+  if (fieldType && RESTRICTED_FIELD_TYPES.has(fieldType)) {
+    return {
+      mode: 'none',
+      reason: `Field "${fieldName}" (${fieldType}) does not accept mapped expressions.`,
+    };
+  }
+  if (fieldName === 'arrayPath') {
+    return { mode: 'path', expectArray: true };
+  }
+  if (PLAIN_PATH_FIELDS.has(fieldName)) {
+    return {
+      mode: 'path',
+      itemFieldOnly: ITEM_FIELD_ONLY_PATHS.has(fieldName),
+    };
+  }
+  if (fieldName === 'mappingsJson') {
+    return { mode: 'json_path' };
+  }
+  return { mode: 'template' };
+}
+
+export function resolveMappedValueForField(
+  field: MappableField,
+  targetFieldName: string,
+  targetFieldType?: string,
+): { ok: true; value: string; mode: FieldMappingMode } | { ok: false; reason: string } {
+  const rule = getFieldMappingRule(targetFieldName, targetFieldType);
+  if (rule.mode === 'none') {
+    return { ok: false, reason: rule.reason ?? 'Target field is incompatible with mapping.' };
+  }
+  if (rule.expectArray && field.type !== 'array') {
+    return {
+      ok: false,
+      reason: `"${targetFieldName}" requires an array field, but "${field.path || 'input'}" is ${field.type}.`,
+    };
+  }
+  if (rule.mode === 'path') {
+    let clean = field.path.trim();
+    if (!clean) {
+      return {
+        ok: false,
+        reason: `"${targetFieldName}" requires a named field path (cannot be root input).`,
+      };
+    }
+    if (rule.itemFieldOnly) {
+      clean = clean.replace(/^[^.]*\[\d+\]\./, '').replace(/^\[\d+\]\./, '');
+    }
+    return { ok: true, value: clean, mode: 'path' };
+  }
+  if (rule.mode === 'json_path') {
+    return { ok: true, value: field.jsonPath, mode: 'json_path' };
+  }
+  return { ok: true, value: field.expression, mode: 'template' };
+}
+
+export function isUnsafePathSyntax(rawPath: string): string | null {
+  const path = rawPath.trim();
+  if (!path) return null;
+  if (/[();=`${}]/.test(path)) {
+    return `Unsafe or invalid path syntax "${path}". Plain path fields must not contain {{...}}, $, or operators.`;
+  }
+  const segments = path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
+  for (const seg of segments) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(seg)) {
+      return `Access to "${seg}" is forbidden in path expressions.`;
+    }
+  }
+  return null;
+}
+
+export function previewSafeExpression(
+  template: string,
+  sampleInput: unknown,
+  mode: 'template' | 'path' = 'template',
+): {
   resolved: unknown;
   type: string;
   missingPaths: string[];
+  error?: string;
 } {
   const trimmed = template.trim();
   const missingPaths: string[] = [];
 
-  const getPath = (obj: unknown, path: string): unknown => {
-    if (!path || path === 'input') return obj;
+  const getPath = (obj: unknown, path: string): { value: unknown; error?: string } => {
+    if (!path || path === 'input') return { value: obj };
     const clean = path.startsWith('input.') ? path.slice(6) : path;
+    const unsafe = isUnsafePathSyntax(clean);
+    if (unsafe) return { value: undefined, error: unsafe };
+
     const parts = clean.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
     let curr: unknown = obj;
     for (const part of parts) {
       if (curr === null || curr === undefined || typeof curr !== 'object') {
         missingPaths.push(path);
-        return undefined;
+        return { value: undefined };
       }
       curr = (curr as Record<string, unknown>)[part];
     }
     if (curr === undefined) missingPaths.push(path);
-    return curr;
+    return { value: curr };
   };
 
-  const singleMatch = /^\{\{\s*([^}]+?)\s*\}\}$/.exec(trimmed);
-  if (singleMatch) {
-    const val = getPath(sampleInput, singleMatch[1]!);
+  if (mode === 'path') {
+    const unsafe = isUnsafePathSyntax(trimmed);
+    if (unsafe) {
+      return { resolved: undefined, type: 'error', missingPaths, error: unsafe };
+    }
+    const res = getPath(sampleInput, trimmed);
     return {
-      resolved: val,
-      type: Array.isArray(val) ? 'array' : val === null ? 'null' : typeof val,
+      resolved: res.value,
+      type: Array.isArray(res.value) ? 'array' : res.value === null ? 'null' : typeof res.value,
       missingPaths,
+      error: res.error,
     };
   }
 
+  const singleMatch = /^\{\{\s*([^}]+?)\s*\}\}$/.exec(trimmed);
+  if (singleMatch) {
+    const res = getPath(sampleInput, singleMatch[1]!);
+    return {
+      resolved: res.value,
+      type: res.error
+        ? 'error'
+        : Array.isArray(res.value)
+          ? 'array'
+          : res.value === null
+            ? 'null'
+            : typeof res.value,
+      missingPaths,
+      error: res.error,
+    };
+  }
+
+  let firstError: string | undefined;
   const resolvedStr = template.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr: string) => {
-    const val = getPath(sampleInput, expr.trim());
-    if (val === undefined || val === null) return '';
-    return typeof val === 'object' ? JSON.stringify(val) : String(val);
+    const res = getPath(sampleInput, expr.trim());
+    if (res.error && !firstError) firstError = res.error;
+    if (res.value === undefined || res.value === null) return '';
+    return typeof res.value === 'object' ? JSON.stringify(res.value) : String(res.value);
   });
 
-  return { resolved: resolvedStr, type: 'string', missingPaths };
+  return { resolved: resolvedStr, type: firstError ? 'error' : 'string', missingPaths, error: firstError };
 }
 
 export const SimulateWorkflowRequestSchema = z.object({

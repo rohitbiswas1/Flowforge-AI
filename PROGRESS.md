@@ -36,7 +36,7 @@
 ## Phase 7: Workflow Doctor, Simulation & Observability (Completed)
 - [x] Workflow Doctor (`diagnoseWorkflow`) detecting invalid configs, unsupported nodes, mapping mismatches, JSON parse failures, AI truncation (`MAX_TOKENS`), missing/expired credentials, rate limits/network errors, invalid Sheets ranges, unexpected record counts, duplicates, revision conflicts, and payload limits
 - [x] Workflow Simulator (`simulateWorkflowDag`) dry-run mode preventing external side effects (emails, Telegram, Sheets writes, GitHub mutations, HTTP) with `Simulate` button and modal in Editor
-- [x] Intelligent Data Mapping in `NodeInspector` (upstream field extraction, nested objects/arrays, click-to-map, live expression preview, missing-field warnings)
+- [x] Intelligent Data Mapping in `NodeInspector` (upstream field extraction, nested objects/arrays, schema-aware click-to-map for plain paths vs templates, type compatibility checks, live executor-accurate preview, missing-field warnings)
 - [x] AI-Assisted Workflow Repair (`repairWorkflowWithAi`) with redacted logs, Privacy Mode explicit consent enforcement, diff preview, and manual approval
 - [x] Advanced Execution Analytics (`/analytics` + `/dashboard/analytics`) with real DB metrics (avg/median/P95 latency, per-node performance, integration reliability, record throughput, AI token/cost estimates, 14-day trends, failing nodes)
 - [x] Multilingual Workflow Explainer & Cost Estimator (`en`, `hi`, `bn`)

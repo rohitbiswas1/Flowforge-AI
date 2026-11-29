@@ -6,6 +6,8 @@ import { prisma } from '@flowforge/database';
 import {
   extractMappableFields,
   previewSafeExpression,
+  resolveMappedValueForField,
+  validateWorkflowGraph,
   type WorkflowGraph,
 } from '@flowforge/shared';
 import { createApp } from './app.js';
@@ -496,5 +498,79 @@ describe('Phase 7: Workflow Doctor, Simulation, Data Mapping, Analytics & Privac
     expect(staleIgnoredReport.status).toBe('healthy');
     expect(staleIgnoredReport.healthScore).toBe(100);
     expect(staleIgnoredReport.findings).toHaveLength(0);
+  });
+
+  it('maps plain paths, nested paths, templates, and rejects incompatible target types and unsafe path syntax', () => {
+    const sample = {
+      records: [{ Name: 'Developer 001', meta: { team: 'Core' } }],
+      count: 199,
+    };
+    const fields = extractMappableFields(sample);
+    const recordsField = fields.find((f) => f.path === 'records')!;
+    const nameField = fields.find((f) => f.path === 'records[0].Name')!;
+    const nestedTeamField = fields.find((f) => f.path === 'records[0].meta.team')!;
+    const countField = fields.find((f) => f.path === 'count')!;
+
+    // Plain path field (arrayPath) -> inserts "records", NOT "{{input.records}}"
+    expect(resolveMappedValueForField(recordsField, 'arrayPath', 'text')).toEqual({
+      ok: true,
+      value: 'records',
+      mode: 'path',
+    });
+
+    // Item-only plain path field (uniqueField / dedupeKeyField) -> strips "records[0]." -> "Name"
+    expect(resolveMappedValueForField(nameField, 'uniqueField', 'text')).toEqual({
+      ok: true,
+      value: 'Name',
+      mode: 'path',
+    });
+
+    // Template expression field (valuesJson, prompt) -> preserves "{{input.records}}" and nested path
+    expect(resolveMappedValueForField(recordsField, 'valuesJson', 'json')).toEqual({
+      ok: true,
+      value: '{{input.records}}',
+      mode: 'template',
+    });
+    expect(resolveMappedValueForField(nestedTeamField, 'prompt', 'textarea')).toEqual({
+      ok: true,
+      value: '{{input.records[0].meta.team}}',
+      mode: 'template',
+    });
+
+    // Incompatible target types (number, boolean, non-array into arrayPath) are rejected
+    expect(resolveMappedValueForField(recordsField, 'expectedCount', 'number').ok).toBe(false);
+    expect(resolveMappedValueForField(recordsField, 'failOnViolation', 'boolean').ok).toBe(false);
+    expect(resolveMappedValueForField(countField, 'arrayPath', 'text').ok).toBe(false);
+
+    // Live preview mirrors executor behavior: rejects {{...}} in plain path mode
+    const badPathPreview = previewSafeExpression('{{input.records}}', sample, 'path');
+    expect(badPathPreview.error).toMatch(/Unsafe or invalid path syntax/i);
+    const goodPathPreview = previewSafeExpression('records', sample, 'path');
+    expect(goodPathPreview.error).toBeUndefined();
+    expect(goodPathPreview.type).toBe('array');
+
+    // Static validation & Workflow Doctor catch {{input.records}} in arrayPath
+    const badGraph: WorkflowGraph = {
+      name: 'Unsafe Path Graph',
+      nodes: [
+        { id: 'n1', type: 'manual_trigger', category: 'trigger', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+        {
+          id: 'n2',
+          type: 'assert_data',
+          category: 'logic',
+          label: 'Assert',
+          position: { x: 200, y: 0 },
+          config: { arrayPath: '{{input.records}}', expectedCount: -1 },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' }],
+    };
+    const staticRes = validateWorkflowGraph(badGraph.nodes, badGraph.edges);
+    expect(staticRes.valid).toBe(false);
+    expect(staticRes.issues.some((i) => i.code === 'INCOMPATIBLE_PATH_SYNTAX')).toBe(true);
+
+    const docReport = diagnoseWorkflow({ graph: badGraph });
+    expect(docReport.findings.some((f) => f.code === 'INCOMPATIBLE_PATH_SYNTAX')).toBe(true);
+    expect(docReport.status).toBe('unhealthy');
   });
 });

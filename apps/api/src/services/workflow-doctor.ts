@@ -137,6 +137,7 @@ export function diagnoseWorkflow(params: {
       });
     } else if (
       issue.code === 'INCOMPATIBLE_FIELD_PATH' ||
+      issue.code === 'INCOMPATIBLE_PATH_SYNTAX' ||
       issue.code === 'DATA_MAPPING_MISMATCH' ||
       issue.code === 'INVALID_SHEETS_VALUES'
     ) {
@@ -149,7 +150,9 @@ export function diagnoseWorkflow(params: {
         rootCause: issue.message,
         evidence: safeEvidence(node?.config ?? {}),
         recommendedSolution:
-          'Align upstream output field paths (e.g. arrayPath / {{input}}) with downstream node expectations.',
+          issue.code === 'INCOMPATIBLE_PATH_SYNTAX'
+            ? 'Use a plain dot/bracket path (e.g. "records") instead of {{...}} or $ template syntax.'
+            : 'Align upstream output field paths (e.g. arrayPath / {{input}}) with downstream node expectations.',
         autoFixAvailable: true,
       });
     } else if (

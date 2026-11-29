@@ -1,5 +1,6 @@
 import type { WorkflowEdge, WorkflowNode } from './schemas.js';
 import { getNodeDefinition } from './nodes.js';
+import { isUnsafePathSyntax } from './mapping.js';
 
 export interface ValidationIssue {
   severity: 'error' | 'warning';
@@ -308,6 +309,27 @@ export function validateWorkflowGraph(
     const upstreamNodes = upstreamIds
       .map((id) => nodeMap.get(id))
       .filter((n): n is WorkflowNode => Boolean(n));
+
+    // Validate plain path fields do not contain {{...}} template or $ JSONPath syntax
+    const cfgObj = (node.config ?? {}) as Record<string, unknown>;
+    for (const pathField of ['arrayPath', 'inputField', 'uniqueField', 'dedupeKeyField', 'field', 'nextCursorPath']) {
+      const rawVal = cfgObj[pathField];
+      if (typeof rawVal === 'string' && rawVal.trim()) {
+        const syntaxErr = isUnsafePathSyntax(rawVal);
+        if (syntaxErr) {
+          const suggested = rawVal
+            .trim()
+            .replace(/^\{\{\s*(?:input\.)?([^}]+?)\s*\}\}$/, '$1')
+            .replace(/^\$\./, '');
+          issues.push({
+            severity: 'error',
+            code: 'INCOMPATIBLE_PATH_SYNTAX',
+            message: `Node "${node.label}" field "${pathField}" uses incompatible syntax "${rawVal.trim()}". Use a plain path like "${suggested}" without {{...}} or $.`,
+            nodeId: node.id,
+          });
+        }
+      }
+    }
 
     if (node.type === 'data_transform') {
       const cfg = (node.config ?? {}) as { mappingsJson?: string; arrayPath?: string };

@@ -9,7 +9,7 @@ The **Workflow Doctor** is FlowForge AI's static + runtime diagnostic engine (`a
 Workflow Doctor checks for:
 - **Unsupported Node Types (`UNSUPPORTED_NODE_TYPE`)**: Detects node types missing from `NODE_REGISTRY`.
 - **Invalid Node Configurations (`INVALID_NODE_CONFIG`, `INVALID_STATIC_JSON`)**: Validates every node against its Zod config schema and verifies JSON fields (`sampleInputJson`, `mappingsJson`, `defaultsJson`, `fieldsJson`).
-- **Field Mapping & Expression Mismatches (`INCOMPATIBLE_FIELD_PATH`, `DATA_MAPPING_MISMATCH`, `INVALID_SHEETS_VALUES`, `JSON_PARSE_FAILURE`)**: Detects broken upstream/downstream field paths and JSON parser failures.
+- **Field Mapping & Expression Mismatches (`INCOMPATIBLE_FIELD_PATH`, `INCOMPATIBLE_PATH_SYNTAX`, `DATA_MAPPING_MISMATCH`, `INVALID_SHEETS_VALUES`, `JSON_PARSE_FAILURE`)**: Detects broken upstream/downstream field paths, `{{...}}` / `$` template syntax inside plain path fields (`arrayPath`, `uniqueField`, `dedupeKeyField`, `inputField`), and JSON parser failures.
 - **AI Response Truncation (`AI_RESPONSE_TRUNCATED`)**: Detects `finishReason: MAX_TOKENS` or truncated model JSON payloads and recommends switching bulk generation to `data_generator`.
 - **Credentials & Token Health (`MISSING_CREDENTIAL`, `CREDENTIAL_NOT_FOUND`, `EXPIRED_OR_INVALID_TOKEN`)**: Verifies required credentials exist and are not expired or marked invalid.
 - **Google Sheets & Data Quality (`INVALID_SPREADSHEET_RANGE`, `SPREADSHEET_RANGE_OR_ID_ERROR`, `MISSING_DEDUPE_KEY`, `UNEXPECTED_RECORD_COUNT`, `ALL_RECORDS_SKIPPED_AS_DUPLICATES`)**: Validates A1 notation, `dedupeKeyField`, and `assert_data` record count/uniqueness violations.

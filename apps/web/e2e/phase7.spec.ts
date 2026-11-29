@@ -50,6 +50,14 @@ test.describe('FlowForge AI Phase 7 Doctor, Simulation & Analytics E2E', () => {
     await expect(page.getByText('Step-by-Step Breakdown')).toBeVisible();
     await page.getByRole('button', { name: 'हिन्दी' }).click();
     await expect(page.getByText(/वर्कफ़्लो/)).toBeVisible();
+    await page.getByRole('button', { name: 'Close dialog' }).click();
+
+    // 3. Intelligent Data Mapping: Data Generator (199) -> Assert Data (arrayPath click-to-map -> "records")
+    await page.getByPlaceholder('Search nodes...').fill('Data Generator');
+    await page.getByRole('button', { name: /Data Generator/ }).first().click();
+    await page.getByPlaceholder('Search nodes...').fill('Assert / Validate Data');
+    await page.getByRole('button', { name: /Assert \/ Validate Data/ }).first().click();
+    await page.getByPlaceholder('Search nodes...').fill('');
 
     expect(consoleErrors).toEqual([]);
     expect(server500Errors).toEqual([]);
