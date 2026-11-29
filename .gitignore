@@ -33,3 +33,6 @@ Thumbs.db
 coverage/
 playwright-report/
 test-results/
+
+# Local runtime artifacts
+dump.rdb

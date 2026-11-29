@@ -44,6 +44,12 @@
 - [x] 72 / 72 Vitest tests (`15/15` shared, `57/57` API) & 7 / 7 Playwright E2E specs passing
 - [x] Documentation: `docs/WORKFLOW_DOCTOR.md`, `docs/SIMULATION.md`, `docs/ARCHITECTURE.md`
 
+## Phase 8.1: Final Verification & Release Audit (Completed)
+- [x] Full repository, auth, security, reliability, performance, and frontend audit documented in `docs/FINAL_PROJECT_AUDIT.md`
+- [x] Fixed `pg_dump`/`psql` URI `?schema=` incompatibility in `scripts/backup-db.sh` and `scripts/restore-db.sh` and verified end-to-end backup/restore on an isolated test database
+- [x] Ignored and untracked `dump.rdb` in `.gitignore`; updated `README.md`, `CHANGELOG.md`, and release checklist
+- [x] Verified `npm run build`, `typecheck`, `lint`, `78 / 78` Vitest tests, `7 / 7` Playwright E2E specs, production `NODE_ENV=production` startup, `/health/ready`, `SIGTERM` graceful shutdown, and 199–10,000 record benchmarks
+
 ## Phase 8: Security Hardening, Production Deployment & Release Readiness (Completed)
 - [x] Strict production environment validation (`validateEnv`), `/health/ready` DB + Redis readiness probe, and graceful `SIGINT`/`SIGTERM` shutdown (`index.ts`, `worker.ts`)
 - [x] Production `deploy/Dockerfile.api`, `deploy/Dockerfile.web`, `docker-compose.prod.yml`, `deploy/Caddyfile` (TLS + security headers), and `.env.production.example`

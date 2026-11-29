@@ -12,8 +12,9 @@ OUT_FILE="${BACKUP_DIR}/flowforge-${TIMESTAMP}.sql.gz"
 mkdir -p "${BACKUP_DIR}"
 
 if [[ -n "${DATABASE_URL:-}" ]]; then
+  PG_URL="$(printf '%s' "${DATABASE_URL}" | sed -E 's/([?&])schema=[^&]*&?/\1/; s/[?&]$//')"
   echo "[backup] Dumping PostgreSQL via DATABASE_URL to ${OUT_FILE}..."
-  pg_dump "${DATABASE_URL}" --no-owner --no-privileges | gzip -9 > "${OUT_FILE}"
+  pg_dump "${PG_URL}" --no-owner --no-privileges | gzip -9 > "${OUT_FILE}"
 elif docker compose -f docker-compose.prod.yml ps -q postgres >/dev/null 2>&1; then
   echo "[backup] Dumping PostgreSQL from docker-compose.prod.yml container to ${OUT_FILE}..."
   docker compose -f docker-compose.prod.yml exec -T postgres \

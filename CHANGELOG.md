@@ -4,6 +4,11 @@ All notable changes to FlowForge AI are documented in this file.
 
 ## [0.3.0] — 2026-11-29 (Phases 6–8)
 
+### Fixed (Phase 8.1 Audit)
+- Stripped Prisma `?schema=...` query parameters from `DATABASE_URL` in `scripts/backup-db.sh` and `scripts/restore-db.sh` so `pg_dump` and `psql` execute cleanly against Prisma connection strings.
+- Added `dump.rdb` to `.gitignore` and untracked local Redis snapshot file.
+- Updated `README.md`, `PROGRESS.md`, `docs/STATUS_AND_NEXT_MOVE.md`, and added `docs/FINAL_PROJECT_AUDIT.md`.
+
 ### Added
 - **Phase 8 (Security Hardening, Production Deployment & Release Readiness):**
   - Production `deploy/Dockerfile.api`, `deploy/Dockerfile.web`, `docker-compose.prod.yml`, `deploy/Caddyfile` (TLS + security headers), and `.env.production.example`.

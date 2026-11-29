@@ -18,8 +18,9 @@ fi
 gzip -t "${BACKUP_FILE}"
 
 if [[ -n "${DATABASE_URL:-}" ]]; then
+  PG_URL="$(printf '%s' "${DATABASE_URL}" | sed -E 's/([?&])schema=[^&]*&?/\1/; s/[?&]$//')"
   echo "[restore] Restoring ${BACKUP_FILE} via DATABASE_URL..."
-  gunzip -c "${BACKUP_FILE}" | psql "${DATABASE_URL}" -v ON_ERROR_STOP=1
+  gunzip -c "${BACKUP_FILE}" | psql "${PG_URL}" -v ON_ERROR_STOP=1
 elif docker compose -f docker-compose.prod.yml ps -q postgres >/dev/null 2>&1; then
   echo "[restore] Restoring ${BACKUP_FILE} into docker-compose.prod.yml postgres..."
   gunzip -c "${BACKUP_FILE}" | docker compose -f docker-compose.prod.yml exec -T postgres \

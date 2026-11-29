@@ -2,7 +2,7 @@
 
 **Tagline:** *Automate Anything. Code Nothing.*
 **Last Updated:** November 29, 2026
-**Current Milestone:** Phase 8 Complete (Security Hardening, Production Deployment & Release Readiness)
+**Current Milestone:** Phase 8.1 Audited & Release Ready (`v0.3.0`, see [FINAL_PROJECT_AUDIT.md](FINAL_PROJECT_AUDIT.md))
 
 ---
 
