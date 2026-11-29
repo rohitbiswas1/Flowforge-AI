@@ -349,6 +349,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => signOut({ callbackUrl: '/login' })}
+            aria-label="Log out"
+            title="Log out"
             className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
           >
             <LogOut className="h-4 w-4 shrink-0" />
@@ -471,6 +473,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Button size="sm" onClick={() => setCreateWfOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Create workflow</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Log out"
+              title="Log out"
+              onClick={() => signOut({ callbackUrl: '/login' })}
+              className="text-rose-400 hover:bg-rose-500/10 hover:text-rose-300"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Log out</span>
             </Button>
           </div>
         </header>
