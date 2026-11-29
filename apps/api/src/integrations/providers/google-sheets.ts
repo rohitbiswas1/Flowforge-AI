@@ -334,58 +334,150 @@ export async function executeGoogleSheetsNode(
       let itemsToWrite: unknown = unwrappedItems;
       const newUniqueKeys: string[] = [];
       let skippedCount = 0;
+      let skippedInSheet = 0;
+      let skippedInBatch = 0;
+      let missingKeyCount = 0;
       let cachedSheetRows: unknown[][] | null = null;
 
-      // Persistent + in-sheet duplicate prevention
+      const explicitCols = cfg.columnOrder
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      // Persistent + live-sheet duplicate prevention
       if (cfg.dedupeKeyField.trim() && Array.isArray(unwrappedItems)) {
         const keyField = cfg.dedupeKeyField.trim();
-        const candidateKeys = unwrappedItems
-          .map((item) =>
-            item && typeof item === 'object'
-              ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
-              : '',
-          )
-          .filter(Boolean);
-
         const existingKeys = new Set<string>();
-        if (isUuidWorkspace && candidateKeys.length > 0) {
-          const persisted = await prisma.deduplicationRecord.findMany({
-            where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
-            select: { uniqueKey: true },
-          });
-          for (const p of persisted) existingKeys.add(p.uniqueKey);
-        }
+        let liveSheetReadSucceeded = false;
 
         try {
           const existingData = await callSheets(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`,
           );
           const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
           cachedSheetRows = existingRows;
-          for (const v of existingRows.flat()) {
-            if (v !== undefined && v !== null && String(v).trim()) {
-              existingKeys.add(String(v).trim());
+          liveSheetReadSucceeded = true;
+
+          // Determine if row 0 is a header row and locate the dedupe key column index
+          const firstRow = existingRows[0] ?? [];
+          const firstRowStrs = firstRow.map((c) => String(c ?? '').trim());
+          const headerColIdx = firstRowStrs.findIndex(
+            (h) => h.toLowerCase() === keyField.toLowerCase(),
+          );
+          const configuredColIdx = explicitCols.findIndex(
+            (c) => c.toLowerCase() === keyField.toLowerCase(),
+          );
+          const hasHeaderRow =
+            existingRows.length > 0 &&
+            (headerColIdx >= 0 ||
+              (explicitCols.length > 0 &&
+                explicitCols.some((c, i) => (firstRowStrs[i] ?? '').toLowerCase() === c.toLowerCase())));
+          const keyColIdx = headerColIdx >= 0 ? headerColIdx : configuredColIdx;
+
+          const dataRows = hasHeaderRow ? existingRows.slice(1) : existingRows;
+          let nonEmptyDataRowCount = 0;
+          for (const row of dataRows) {
+            if (!Array.isArray(row)) continue;
+            // Ignore completely empty formatted rows
+            const hasAnyValue = row.some(
+              (cell) => cell !== undefined && cell !== null && String(cell).trim() !== '',
+            );
+            if (!hasAnyValue) continue;
+
+            if (keyColIdx >= 0) {
+              const cellVal = String(row[keyColIdx] ?? '').trim();
+              if (cellVal) {
+                nonEmptyDataRowCount++;
+                existingKeys.add(cellVal);
+              }
+            } else {
+              nonEmptyDataRowCount++;
+              for (const cell of row) {
+                const s = String(cell ?? '').trim();
+                if (s) existingKeys.add(s);
+              }
+            }
+          }
+
+          // Reconcile DB deduplication records with fresh live sheet state:
+          // - If sheet has 0 data rows (cleared), purge all stale DB records for this tab.
+          // - If dedupeKeyField is a visible sheet column (keyColIdx >= 0), prune keys no longer in the sheet.
+          // - If dedupeKeyField is an external/hidden key (e.g. "sha") and sheet has data rows, merge DB keys.
+          if (isUuidWorkspace) {
+            if (nonEmptyDataRowCount === 0) {
+              await prisma.deduplicationRecord.deleteMany({
+                where: { workspaceId: context.workspaceId, scopeKey },
+              });
+            } else if (keyColIdx >= 0) {
+              await prisma.deduplicationRecord.deleteMany({
+                where: {
+                  workspaceId: context.workspaceId,
+                  scopeKey,
+                  uniqueKey: { notIn: Array.from(existingKeys) },
+                },
+              });
+            } else {
+              const candidateKeys = unwrappedItems
+                .map((item) =>
+                  item && typeof item === 'object'
+                    ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
+                    : '',
+                )
+                .filter(Boolean);
+              if (candidateKeys.length > 0) {
+                const persisted = await prisma.deduplicationRecord.findMany({
+                  where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
+                  select: { uniqueKey: true },
+                });
+                for (const p of persisted) existingKeys.add(p.uniqueKey);
+              }
             }
           }
         } catch {
-          // Proceed with persistent DB dedupe if sheet read fails
+          // Live sheet read failed transiently; fall back to persistent DB dedupe
+          if (isUuidWorkspace) {
+            const candidateKeys = unwrappedItems
+              .map((item) =>
+                item && typeof item === 'object'
+                  ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
+                  : '',
+              )
+              .filter(Boolean);
+            if (candidateKeys.length > 0) {
+              const persisted = await prisma.deduplicationRecord.findMany({
+                where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
+                select: { uniqueKey: true },
+              });
+              for (const p of persisted) existingKeys.add(p.uniqueKey);
+            }
+          }
         }
 
         const seenInBatch = new Set<string>();
         const filtered: Array<Record<string, unknown>> = [];
         for (const item of unwrappedItems as Array<Record<string, unknown>>) {
           const keyVal = item && typeof item === 'object' ? String(item[keyField] ?? '').trim() : '';
-          if (keyVal && (existingKeys.has(keyVal) || seenInBatch.has(keyVal))) {
-            skippedCount++;
+          if (!keyVal) {
+            missingKeyCount++;
+            filtered.push(item);
             continue;
           }
-          if (keyVal) {
-            seenInBatch.add(keyVal);
-            newUniqueKeys.push(keyVal);
+          if (existingKeys.has(keyVal)) {
+            skippedCount++;
+            skippedInSheet++;
+            continue;
           }
+          if (seenInBatch.has(keyVal)) {
+            skippedCount++;
+            skippedInBatch++;
+            continue;
+          }
+          seenInBatch.add(keyVal);
+          newUniqueKeys.push(keyVal);
           filtered.push(item);
         }
         itemsToWrite = filtered;
+        void liveSheetReadSucceeded;
       }
 
       const rows = normalizeRowsTo2DArray(
@@ -395,11 +487,19 @@ export async function executeGoogleSheetsNode(
       );
 
       if (rows.length === 0) {
+        if (totalFetched > 0 && skippedCount === 0) {
+          throw new PermanentNodeError(
+            `Google Sheets write aborted: ${totalFetched} input record(s) produced 0 writable rows.`,
+          );
+        }
         return {
           output: {
             updatedRange: range,
             updatedRows: 0,
             skippedDuplicates: skippedCount > 0,
+            skippedInSheet,
+            skippedInBatch,
+            missingKeyCount,
             metrics: {
               fetched: totalFetched,
               processed: totalFetched,
@@ -408,14 +508,9 @@ export async function executeGoogleSheetsNode(
               failed: 0,
             },
           },
-          logs: [{ level: 'info', message: `Skipped ${skippedCount} duplicate row(s); nothing appended`, timestamp: new Date().toISOString() }],
+          logs: [{ level: 'info', message: `Skipped ${skippedCount} duplicate row(s) (sheet=${skippedInSheet}, batch=${skippedInBatch}); nothing appended`, timestamp: new Date().toISOString() }],
         };
       }
-
-      const explicitCols = cfg.columnOrder
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
 
       if (cachedSheetRows === null && (cfg.includeHeaders || cfg.insertionMode === 'first_empty_row')) {
         try {
@@ -523,6 +618,9 @@ export async function executeGoogleSheetsNode(
           insertionMode: cfg.insertionMode,
           verified,
           verifiedRowCount,
+          skippedInSheet,
+          skippedInBatch,
+          missingKeyCount,
           metrics: {
             fetched: totalFetched,
             processed: totalFetched,
@@ -532,6 +630,15 @@ export async function executeGoogleSheetsNode(
           },
         },
         logs: [
+          ...(missingKeyCount > 0
+            ? [
+                {
+                  level: 'warn' as const,
+                  message: `${missingKeyCount} record(s) had missing/empty dedupe key "${cfg.dedupeKeyField}" and were inserted without dedupe tracking.`,
+                  timestamp: new Date().toISOString(),
+                },
+              ]
+            : []),
           {
             level: 'info',
             message: `Wrote ${inserted} row(s) to ${actualUpdatedRange} via ${cfg.insertionMode} (skipped ${skippedCount} duplicate(s), verified=${verified})`,

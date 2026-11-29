@@ -570,10 +570,15 @@ describe('Phase 6: External Integrations & Security', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
-        return new Response(JSON.stringify({ values: [['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date']] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({
+            values: [['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date'], ...appendedRows],
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
       }) as typeof fetch;
 
       const memBefore = process.memoryUsage().heapUsed;
@@ -1040,5 +1045,132 @@ describe('Phase 6: External Integrations & Security', () => {
         badReadbackMock,
       ),
     ).rejects.toThrow(/readback verification failed/i);
+  });
+
+  it('reconciles DeduplicationRecord with cleared live sheets, ignores dropdown placeholders, and handles batch/missing keys', async () => {
+    const ctx = mockContext();
+    ctx.workspaceId = workspaceId;
+    const sheetId = `sheet-clear-dedupe-${Date.now()}`;
+    const headerRow = ['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date'];
+    // Empty formatted / dropdown placeholder rows (Name is empty, dropdown defaults exist)
+    const dropdownPlaceholders = Array.from({ length: 10 }, () => ['', '', '', 'In Progress', 'Medium', '']);
+    let liveRows: unknown[][] = [headerRow, ...dropdownPlaceholders];
+
+    const statefulSheetFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = decodeURIComponent(String(url));
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        liveRows = [headerRow, ...body.values];
+        return new Response(
+          JSON.stringify({ updatedRange: `Bulk_Test!A2:F${body.values.length + 1}`, updatedRows: body.values.length }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('A2:F200')) {
+        return new Response(JSON.stringify({ values: liveRows.slice(1) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ values: liveRows }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const records199 = Array.from({ length: 199 }, (_, i) => ({
+      Name: `Developer ${String(i + 1).padStart(3, '0')}`,
+      Project: 'FlowForge Core',
+      'Role / Task': 'Backend API',
+      Status: 'In Progress',
+      Priority: 'High',
+      'Start Date': '2025-01-01',
+    }));
+
+    const baseConfig = {
+      spreadsheetIdOrUrl: sheetId,
+      range: 'Bulk_Test!A:F',
+      valuesJson: '{{input}}',
+      insertionMode: 'first_empty_row',
+      verifyWrite: true,
+      dedupeKeyField: 'Name',
+      columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+    };
+
+    // 1. Empty sheet (with dropdown placeholders) accepts all 199 records with dedupeKeyField: "Name"
+    const run1 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      baseConfig,
+      { ...emptyScope, input: records199 },
+      ctx,
+      'ya29.mock-token',
+      statefulSheetFetch,
+    );
+    expect((run1.output as { metrics: { inserted: number; skipped: number }; verified: boolean }).metrics).toEqual({
+      fetched: 199,
+      processed: 199,
+      inserted: 199,
+      skipped: 0,
+      failed: 0,
+    });
+    expect((run1.output as { verified: boolean; verifiedRowCount: number }).verified).toBe(true);
+    expect((run1.output as { verifiedRowCount: number }).verifiedRowCount).toBe(199);
+
+    // 2. Re-running on populated sheet skips all 199 existing records
+    const run2 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      baseConfig,
+      { ...emptyScope, input: records199 },
+      ctx,
+      'ya29.mock-token',
+      statefulSheetFetch,
+    );
+    expect((run2.output as { metrics: { inserted: number; skipped: number }; skippedInSheet: number }).metrics).toEqual({
+      fetched: 199,
+      processed: 199,
+      inserted: 0,
+      skipped: 199,
+      failed: 0,
+    });
+    expect((run2.output as { skippedInSheet: number }).skippedInSheet).toBe(199);
+
+    // 3. Clearing the sheet (leaving headers + dropdown placeholders) allows all 199 records to be inserted again
+    liveRows = [headerRow, ...dropdownPlaceholders];
+    const run3 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      baseConfig,
+      { ...emptyScope, input: records199 },
+      ctx,
+      'ya29.mock-token',
+      statefulSheetFetch,
+    );
+    expect((run3.output as { metrics: { inserted: number; skipped: number }; verified: boolean }).metrics).toEqual({
+      fetched: 199,
+      processed: 199,
+      inserted: 199,
+      skipped: 0,
+      failed: 0,
+    });
+
+    // 4. Batch with duplicate key within the same batch + missing key
+    liveRows = [headerRow];
+    const batchRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      baseConfig,
+      {
+        ...emptyScope,
+        input: [
+          { Name: 'Unique A', Project: 'P1', 'Role / Task': 'T1', Status: 'Open', Priority: 'High', 'Start Date': '2025-01-01' },
+          { Name: 'Unique A', Project: 'P1', 'Role / Task': 'T1', Status: 'Open', Priority: 'High', 'Start Date': '2025-01-01' },
+          { Name: '', Project: 'P2', 'Role / Task': 'T2', Status: 'Open', Priority: 'Low', 'Start Date': '2025-01-02' },
+        ],
+      },
+      ctx,
+      'ya29.mock-token',
+      statefulSheetFetch,
+    );
+    expect((batchRes.output as { metrics: { inserted: number; skipped: number }; skippedInBatch: number; missingKeyCount: number }).metrics.inserted).toBe(2);
+    expect((batchRes.output as { skippedInBatch: number }).skippedInBatch).toBe(1);
+    expect((batchRes.output as { missingKeyCount: number }).missingKeyCount).toBe(1);
   });
 });
