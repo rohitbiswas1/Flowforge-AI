@@ -35,8 +35,15 @@ export interface SimulationReport {
   status: 'SUCCESS' | 'FAILED';
   durationMs: number;
   expectedRecordCount: number | null;
+  recordMetrics?: {
+    generated: number | null;
+    processed: number | null;
+    wouldWrite: number | null;
+    mockReadback: number | null;
+  };
   validationFailures: string[];
   estimatedDurationMs: number;
+  actualApiCalls?: number;
   estimatedApiCalls: number;
   estimatedAiTokens: number;
   nodeResults: SimulationNodeOutput[];
@@ -116,8 +123,19 @@ export function SimulationModal({
             </div>
             <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-muted)]">
               <span>Records: {simulation.expectedRecordCount ?? 'N/A'}</span>
+              {simulation.recordMetrics && (
+                <span>
+                  (Gen: {simulation.recordMetrics.generated ?? '-'} • Proc:{' '}
+                  {simulation.recordMetrics.processed ?? '-'} • Write:{' '}
+                  {simulation.recordMetrics.wouldWrite ?? '-'} • Readback:{' '}
+                  {simulation.recordMetrics.mockReadback ?? '-'})
+                </span>
+              )}
               <span>Est. Duration: {simulation.estimatedDurationMs} ms</span>
-              <span>Est. API Calls: {simulation.estimatedApiCalls}</span>
+              <span>
+                Actual API Calls: {simulation.actualApiCalls ?? 0} (Est. Live:{' '}
+                {simulation.estimatedApiCalls})
+              </span>
               <span>Est. AI Tokens: {simulation.estimatedAiTokens}</span>
             </div>
           </div>

@@ -34,6 +34,7 @@ test.describe('FlowForge AI Phase 7 Doctor, Simulation & Analytics E2E', () => {
     // 2. Open an integration template in Editor and run Simulation & Doctor
     await page.goto('/templates');
     await page.getByPlaceholder('Search templates...').fill('GitHub Issue Tracker');
+    await expect(page.getByText('GitHub Issue Tracker').first()).toBeVisible();
     await page.getByRole('button', { name: 'Use template' }).first().click();
     await page.waitForURL('**/editor', { timeout: 15000 });
 

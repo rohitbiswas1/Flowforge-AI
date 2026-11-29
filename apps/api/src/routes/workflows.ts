@@ -877,7 +877,9 @@ export function createWorkflowsRouter(
               metadata: {
                 isSimulation: true,
                 expectedRecordCount: simulation.expectedRecordCount,
+                recordMetrics: { ...simulation.recordMetrics },
                 estimatedDurationMs: simulation.estimatedDurationMs,
+                actualApiCalls: simulation.actualApiCalls,
                 estimatedApiCalls: simulation.estimatedApiCalls,
                 estimatedAiTokens: simulation.estimatedAiTokens,
               } as Prisma.InputJsonValue,

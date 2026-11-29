@@ -214,11 +214,27 @@ describe('Phase 7: Workflow Doctor, Simulation, Data Mapping, Analytics & Privac
         },
         {
           id: 'n5',
+          type: 'google_sheets_get_rows',
+          category: 'action',
+          label: 'Verify Readback',
+          position: { x: 800, y: 0 },
+          config: { spreadsheetIdOrUrl: 'live-sheet-id', range: 'Bulk_Test!A1:B300', maxRows: 300, headerRow: true },
+        },
+        {
+          id: 'n6',
           type: 'gmail_send_message',
           category: 'action',
           label: 'Notify Email',
-          position: { x: 800, y: 0 },
-          config: { to: 'user@example.com', subject: 'Done', body: 'Inserted {{input.wouldWriteRows}}' },
+          position: { x: 1000, y: 0 },
+          config: { to: 'user@example.com', subject: 'Done', body: 'Verified {{input.count}} rows' },
+        },
+        {
+          id: 'n7',
+          type: 'save_result',
+          category: 'output',
+          label: 'Save Report',
+          position: { x: 1200, y: 0 },
+          config: { format: 'json', resultName: 'workflow_output', selectedFields: '*' },
         },
       ],
       edges: [
@@ -226,6 +242,8 @@ describe('Phase 7: Workflow Doctor, Simulation, Data Mapping, Analytics & Privac
         { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
         { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'out', targetHandle: 'in' },
         { id: 'e4', source: 'n4', target: 'n5', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e5', source: 'n5', target: 'n6', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e6', source: 'n6', target: 'n7', sourceHandle: 'out', targetHandle: 'in' },
       ],
     };
 
@@ -233,11 +251,23 @@ describe('Phase 7: Workflow Doctor, Simulation, Data Mapping, Analytics & Privac
     expect(sim.isSimulation).toBe(true);
     expect(sim.status).toBe('SUCCESS');
     expect(sim.expectedRecordCount).toBe(199);
+    expect(sim.recordMetrics).toEqual({
+      generated: 199,
+      processed: 199,
+      wouldWrite: 199,
+      mockReadback: 199,
+    });
+    expect(sim.actualApiCalls).toBe(0);
+    expect(sim.estimatedApiCalls).toBe(4);
     expect(sim.validationFailures).toHaveLength(0);
     const sheetsStep = sim.nodeResults.find((r) => r.nodeId === 'n4');
     expect(sheetsStep?.sideEffectPrevented).toBe('google_sheets_write');
     expect((sheetsStep?.output as { wouldWriteRows: number }).wouldWriteRows).toBe(199);
-    const emailStep = sim.nodeResults.find((r) => r.nodeId === 'n5');
+    const readbackStep = sim.nodeResults.find((r) => r.nodeId === 'n5');
+    expect(readbackStep?.sideEffectPrevented).toBe('google_sheets_read');
+    expect((readbackStep?.output as { count: number; rows: unknown[] }).count).toBe(199);
+    expect((readbackStep?.output as { count: number; rows: unknown[] }).rows).toHaveLength(199);
+    const emailStep = sim.nodeResults.find((r) => r.nodeId === 'n6');
     expect(emailStep?.sideEffectPrevented).toBe('gmail_email');
   });
 

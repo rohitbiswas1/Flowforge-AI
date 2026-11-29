@@ -23,6 +23,13 @@ export interface SimulatedNodeResult {
   warnings: string[];
 }
 
+export interface SimulationRecordMetrics {
+  generated: number | null;
+  processed: number | null;
+  wouldWrite: number | null;
+  mockReadback: number | null;
+}
+
 export interface WorkflowSimulationResult {
   isSimulation: true;
   status: 'SUCCESS' | 'FAILED';
@@ -30,8 +37,10 @@ export interface WorkflowSimulationResult {
   finishedAt: string;
   durationMs: number;
   expectedRecordCount: number | null;
+  recordMetrics: SimulationRecordMetrics;
   validationFailures: string[];
   estimatedDurationMs: number;
+  actualApiCalls: number;
   estimatedApiCalls: number;
   estimatedAiTokens: number;
   nodeResults: SimulatedNodeResult[];
@@ -52,6 +61,18 @@ const DETERMINISTIC_CORE_TYPES = new Set([
   'save_result',
 ]);
 
+function extractArrayFromPayload(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    for (const k of ['records', 'rows', 'values', 'commits', 'issues', 'pullRequests', 'items']) {
+      if (Array.isArray(obj[k])) return obj[k] as unknown[];
+    }
+    if (Object.keys(obj).length > 0) return [obj];
+  }
+  return [];
+}
+
 function countRecordsInPayload(payload: unknown): number | null {
   if (Array.isArray(payload)) return payload.length;
   if (payload && typeof payload === 'object') {
@@ -69,6 +90,7 @@ function buildSimulatedExternalResult(
   node: WorkflowNode,
   input: unknown,
   scope: ExpressionScope,
+  simulatedSheetsBuffer: Map<string, unknown[]>,
   mockOverride?: unknown,
 ): {
   output: unknown;
@@ -125,9 +147,16 @@ function buildSimulatedExternalResult(
           }
         })();
 
-    const count = countRecordsInPayload(resolved) ?? (resolved && typeof resolved === 'object' ? 1 : 0);
+    const rowsToWrite = extractArrayFromPayload(resolved);
+    const count = rowsToWrite.length;
     if (count === 0) {
       warnings.push('Resolved valuesJson is empty (0 rows would be written).');
+    } else {
+      const sheetKey = String(cfg.spreadsheetIdOrUrl ?? '').trim() || '__default__';
+      const existing = simulatedSheetsBuffer.get(sheetKey) ?? [];
+      const nextRows = existing.concat(rowsToWrite);
+      simulatedSheetsBuffer.set(sheetKey, nextRows);
+      simulatedSheetsBuffer.set('__latest__', nextRows);
     }
 
     return {
@@ -204,6 +233,34 @@ function buildSimulatedExternalResult(
     };
   }
 
+  if (node.type === 'google_sheets_get_rows' || node.type === 'google_sheets_find_rows') {
+    const sheetKey = String(cfg.spreadsheetIdOrUrl ?? '').trim() || '__default__';
+    const buffered = simulatedSheetsBuffer.get(sheetKey) ?? simulatedSheetsBuffer.get('__latest__');
+    if (buffered && buffered.length > 0) {
+      const maxRows = Math.max(1, Number(cfg.maxRows ?? 500) || 500);
+      const sliced = buffered.slice(0, maxRows);
+      const firstObj = sliced.find((r) => r && typeof r === 'object' && !Array.isArray(r)) as
+        | Record<string, unknown>
+        | undefined;
+      const headers = firstObj ? Object.keys(firstObj) : [];
+      return {
+        output: {
+          rows: sliced,
+          headers,
+          count: sliced.length,
+          simulated: true,
+          source: 'simulated_write_buffer',
+          metrics: { fetched: sliced.length },
+        },
+        sideEffectPrevented: 'google_sheets_read',
+        estimatedMs: 280,
+        apiCalls: 1,
+        aiTokens: 0,
+        warnings,
+      };
+    }
+  }
+
   // Read-only external / HTTP nodes
   const knownSample = getKnownUpstreamSample(node.type);
   return {
@@ -269,13 +326,19 @@ export async function simulateWorkflowDag(params: {
   }
 
   const nodeOutputs: Record<string, unknown> = {};
+  const simulatedSheetsBuffer = new Map<string, unknown[]>();
   const activeEdges = new Set<string>();
   const nodeResults: SimulatedNodeResult[] = [];
   const validationFailures: string[] = [...validationErrors];
   let estimatedDurationMs = 0;
   let estimatedApiCalls = 0;
   let estimatedAiTokens = 0;
-  let expectedRecordCount: number | null = null;
+  const recordMetrics: SimulationRecordMetrics = {
+    generated: null,
+    processed: null,
+    wouldWrite: null,
+    mockReadback: null,
+  };
   let hasFailed = false;
   let finalOutput: unknown = null;
 
@@ -378,7 +441,18 @@ export async function simulateWorkflowDag(params: {
         finalOutput = res.output;
 
         const cnt = countRecordsInPayload(res.output);
-        if (cnt !== null) expectedRecordCount = cnt;
+        if (cnt !== null) {
+          if (node.type === 'data_generator') {
+            recordMetrics.generated = cnt;
+          } else if (
+            node.type === 'data_transform' ||
+            node.type === 'assert_data' ||
+            node.type === 'filter' ||
+            node.type === 'json_parser'
+          ) {
+            recordMetrics.processed = cnt;
+          }
+        }
 
         const activePorts = new Set(res.activeOutputPorts ?? ['out']);
         for (const e of outgoing.get(node.id) ?? []) {
@@ -403,6 +477,7 @@ export async function simulateWorkflowDag(params: {
           node,
           nodeInput,
           scope,
+          simulatedSheetsBuffer,
           mockOverrides[node.id],
         );
         const dur = Number((performance.now() - nt0).toFixed(2));
@@ -410,7 +485,15 @@ export async function simulateWorkflowDag(params: {
         finalOutput = simRes.output;
 
         const cnt = countRecordsInPayload(simRes.output);
-        if (cnt !== null) expectedRecordCount = cnt;
+        if (cnt !== null) {
+          if (node.type === 'google_sheets_append_rows' || node.type === 'google_sheets_update_rows') {
+            recordMetrics.wouldWrite = cnt;
+          } else if (node.type === 'google_sheets_get_rows' || node.type === 'google_sheets_find_rows') {
+            recordMetrics.mockReadback = cnt;
+          } else if (recordMetrics.processed === null) {
+            recordMetrics.processed = cnt;
+          }
+        }
 
         for (const e of outgoing.get(node.id) ?? []) activeEdges.add(e.id);
 
@@ -448,6 +531,12 @@ export async function simulateWorkflowDag(params: {
     }
   }
 
+  const expectedRecordCount =
+    recordMetrics.wouldWrite ??
+    recordMetrics.generated ??
+    recordMetrics.processed ??
+    recordMetrics.mockReadback;
+
   return {
     isSimulation: true,
     status: hasFailed || validationErrors.length > 0 ? 'FAILED' : 'SUCCESS',
@@ -455,8 +544,10 @@ export async function simulateWorkflowDag(params: {
     finishedAt: new Date().toISOString(),
     durationMs: Number((performance.now() - t0).toFixed(2)),
     expectedRecordCount,
+    recordMetrics,
     validationFailures,
     estimatedDurationMs,
+    actualApiCalls: 0,
     estimatedApiCalls,
     estimatedAiTokens,
     nodeResults,
