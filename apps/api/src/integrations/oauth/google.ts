@@ -200,6 +200,7 @@ export async function getValidGoogleAccessToken(params: {
   encryptionKey: string;
   clientId?: string;
   clientSecret?: string;
+  forceRefresh?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<string> {
   const cred = await prisma.credential.findUnique({ where: { id: params.credentialId } });
@@ -220,13 +221,14 @@ export async function getValidGoogleAccessToken(params: {
     return decrypted;
   }
 
-  const expiresAtMs = parsed.expiresAt
+  const rawExpiresMs = parsed.expiresAt
     ? Date.parse(parsed.expiresAt)
     : cred.tokenExpiresAt
       ? cred.tokenExpiresAt.getTime()
       : Infinity;
+  const expiresAtMs = Number.isNaN(rawExpiresMs) ? 0 : rawExpiresMs;
 
-  if (parsed.accessToken && expiresAtMs - Date.now() > 60_000) {
+  if (!params.forceRefresh && parsed.accessToken && expiresAtMs - Date.now() > 120_000) {
     return parsed.accessToken;
   }
 
@@ -239,6 +241,14 @@ export async function getValidGoogleAccessToken(params: {
       401,
       'OAUTH_TOKEN_EXPIRED',
       'Google OAuth token expired and cannot be refreshed. Please reconnect your account.',
+    );
+  }
+
+  if (!params.fetchFn && (!params.clientId || !params.clientSecret)) {
+    throw new ApiError(
+      500,
+      'OAUTH_CLIENT_NOT_CONFIGURED',
+      'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required to auto-refresh Google OAuth tokens.',
     );
   }
 
@@ -263,6 +273,7 @@ export async function getValidGoogleAccessToken(params: {
       });
       const data = (await res.json()) as {
         access_token?: string;
+        refresh_token?: string;
         expires_in?: number;
         scope?: string;
         error?: string;
@@ -290,6 +301,7 @@ export async function getValidGoogleAccessToken(params: {
       const nextPayload: OAuthTokenPayload = {
         ...parsed,
         accessToken: data.access_token,
+        refreshToken: data.refresh_token ?? parsed.refreshToken,
         scope: data.scope ?? parsed.scope,
         expiresAt: nextExpiresAt?.toISOString(),
       };

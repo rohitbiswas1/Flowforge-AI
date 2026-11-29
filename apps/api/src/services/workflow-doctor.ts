@@ -238,19 +238,25 @@ export function diagnoseWorkflow(params: {
             autoFixAvailable: false,
           });
         } else if (
+          cred.healthStatus === 'REVOKED' ||
           cred.healthStatus === 'EXPIRED' ||
           cred.healthStatus === 'INVALID' ||
           (cred.tokenExpiresAt && cred.tokenExpiresAt.getTime() < Date.now())
         ) {
+          const isRevoked = cred.healthStatus === 'REVOKED';
           addFinding(findings, seen, {
-            code: 'EXPIRED_OR_INVALID_TOKEN',
+            code: isRevoked ? 'OAUTH_TOKEN_REVOKED' : 'EXPIRED_OR_INVALID_TOKEN',
             severity: 'error',
             category: 'credentials',
             affectedNodeId: node.id,
             affectedNodeLabel: node.label,
-            rootCause: `Credential "${cred.name}" is ${cred.healthStatus} or expired.`,
+            rootCause: isRevoked
+              ? `Credential "${cred.name}" was revoked and can no longer auto-refresh.`
+              : `Credential "${cred.name}" is ${cred.healthStatus} or expired.`,
             evidence: safeEvidence(cred.lastError ?? cred.tokenExpiresAt?.toISOString() ?? cred.healthStatus),
-            recommendedSolution: 'Reconnect or refresh the credential in Credentials / Integrations.',
+            recommendedSolution: isRevoked
+              ? 'Reconnect your Google account in Credentials / Integrations to issue a new refresh token.'
+              : 'Trigger a token refresh or reconnect the credential in Credentials / Integrations.',
             autoFixAvailable: false,
           });
         }

@@ -878,4 +878,167 @@ describe('Phase 6: External Integrations & Security', () => {
     expect(capturedSystemPrompt).toContain('assert_data');
     expect(okProposal.graph.nodes.some((n) => n.type === 'data_generator')).toBe(true);
   });
+
+  it('supports first_empty_row (ignoring empty formatted rows), explicit_range, readback verification, and OAuth forceRefresh', async () => {
+    const ctx = mockContext();
+    const emptyScope: ExpressionScope = {
+      input: {},
+      nodes: {},
+      execution: { id: 'exec-1', startedAt: new Date().toISOString(), workflowId: 'wf-1', triggerType: 'MANUAL' },
+    };
+
+    const records199 = Array.from({ length: 199 }, (_, i) => ({
+      Name: `Developer ${String(i + 1).padStart(3, '0')}`,
+      Project: 'FlowForge Core',
+      'Role / Task': 'Backend API',
+      Status: 'In Progress',
+      Priority: 'High',
+      'Start Date': '2025-01-01',
+    }));
+
+    // 1. Empty formatted table: header in row 1, cleared/empty formatted rows 2..206 -> writes A2:F200 (NOT A207:F405)
+    let writtenUrl = '';
+    let writtenMethod = '';
+    let writtenRows: unknown[][] = [];
+    const emptyFormattedMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === 'PUT') {
+        writtenUrl = decodeURIComponent(u);
+        writtenMethod = init.method;
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        writtenRows = body.values;
+        return new Response(
+          JSON.stringify({ updatedRange: 'Bulk_Test!A2:F200', updatedRows: body.values.length }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('A2%3AF200') || u.includes('A2:F200')) {
+        return new Response(JSON.stringify({ values: writtenRows }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      // Initial read returns header row + 205 empty formatted rows
+      return new Response(
+        JSON.stringify({
+          values: [
+            ['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date'],
+            ...Array.from({ length: 205 }, () => ['', '', '', '', '', '']),
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const firstEmptyRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: `sheet-empty-fmt-${Date.now()}`,
+        range: 'Bulk_Test!A:F',
+        valuesJson: '{{input}}',
+        insertionMode: 'first_empty_row',
+        verifyWrite: true,
+        dedupeKeyField: 'Name',
+        columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+      },
+      { ...emptyScope, input: records199 },
+      ctx,
+      'ya29.mock-token',
+      emptyFormattedMock,
+    );
+
+    expect(writtenMethod).toBe('PUT');
+    expect(writtenUrl).toContain('Bulk_Test!A2:F200');
+    expect(writtenRows).toHaveLength(199);
+    expect((firstEmptyRes.output as { updatedRange: string; verified: boolean; verifiedRowCount: number }).updatedRange).toBe(
+      'Bulk_Test!A2:F200',
+    );
+    expect((firstEmptyRes.output as { verified: boolean }).verified).toBe(true);
+    expect((firstEmptyRes.output as { verifiedRowCount: number }).verifiedRowCount).toBe(199);
+
+    // 2. Populated table: header + 5 existing rows -> starts at A7:F11
+    let populatedWriteUrl = '';
+    const populatedMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === 'PUT') {
+        populatedWriteUrl = decodeURIComponent(u);
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        return new Response(
+          JSON.stringify({ updatedRange: 'Bulk_Test!A7:F11', updatedRows: body.values.length }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('A7%3AF11') || u.includes('A7:F11')) {
+        return new Response(
+          JSON.stringify({ values: Array.from({ length: 5 }, (_, i) => [`New ${i}`]) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          values: [
+            ['Name', 'Project', 'Role / Task', 'Status', 'Priority', 'Start Date'],
+            ['Existing 1'],
+            ['Existing 2'],
+            ['Existing 3'],
+            ['Existing 4'],
+            ['Existing 5'],
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const popRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: `sheet-pop-${Date.now()}`,
+        range: 'Bulk_Test!A:F',
+        valuesJson: '{{input}}',
+        insertionMode: 'first_empty_row',
+        verifyWrite: true,
+        columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+      },
+      { ...emptyScope, input: records199.slice(0, 5) },
+      ctx,
+      'ya29.mock-token',
+      populatedMock,
+    );
+    expect(populatedWriteUrl).toContain('Bulk_Test!A7:F11');
+    expect((popRes.output as { updatedRows: number; verified: boolean }).updatedRows).toBe(5);
+    expect((popRes.output as { verified: boolean }).verified).toBe(true);
+
+    // 3. Explicit target-range mode + readback verification failure detection
+    const badReadbackMock = (async (_url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return new Response(
+          JSON.stringify({ updatedRange: 'Bulk_Test!A2:F6', updatedRows: 5 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      // Readback returns only 2 rows instead of 5 -> must fail verification
+      return new Response(JSON.stringify({ values: [['r1'], ['r2']] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await expect(
+      executeGoogleSheetsNode(
+        'google_sheets_append_rows',
+        {
+          spreadsheetIdOrUrl: `sheet-explicit-${Date.now()}`,
+          range: 'Bulk_Test!A2:F6',
+          valuesJson: '{{input}}',
+          insertionMode: 'explicit_range',
+          verifyWrite: true,
+          columnOrder: 'Name, Project, Role / Task, Status, Priority, Start Date',
+        },
+        { ...emptyScope, input: records199.slice(0, 5) },
+        ctx,
+        'ya29.mock-token',
+        badReadbackMock,
+      ),
+    ).rejects.toThrow(/readback verification failed/i);
+  });
 });

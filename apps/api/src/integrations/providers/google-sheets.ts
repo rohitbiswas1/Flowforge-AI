@@ -20,6 +20,41 @@ export function extractSpreadsheetId(idOrUrl: string): string {
   return trimmed;
 }
 
+export function parseA1Range(range: string): {
+  sheetPrefix: string;
+  startCol: string;
+  startRow: number | null;
+  endCol: string;
+  endRow: number | null;
+} {
+  const bangIdx = range.lastIndexOf('!');
+  const sheetPrefix = bangIdx >= 0 ? range.slice(0, bangIdx + 1) : '';
+  const cellPart = (bangIdx >= 0 ? range.slice(bangIdx + 1) : range).trim();
+  const match = /^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$/i.exec(cellPart);
+  if (!match) {
+    return { sheetPrefix, startCol: 'A', startRow: null, endCol: 'Z', endRow: null };
+  }
+  const startCol = (match[1] ?? 'A').toUpperCase();
+  const startRow = match[2] ? Number(match[2]) : null;
+  const endCol = (match[3] ?? startCol).toUpperCase();
+  const endRow = match[4] ? Number(match[4]) : null;
+  return { sheetPrefix, startCol, startRow, endCol, endRow };
+}
+
+export function findLastNonEmptyRow(values: unknown[][]): number {
+  let last = 0;
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    if (
+      Array.isArray(row) &&
+      row.some((cell) => cell !== undefined && cell !== null && String(cell).trim() !== '')
+    ) {
+      last = i + 1;
+    }
+  }
+  return last;
+}
+
 export function sanitizeSheetCell(value: unknown, escapeFormulaInjection: boolean): string | number | boolean {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number' || typeof value === 'boolean') return value;
@@ -299,6 +334,7 @@ export async function executeGoogleSheetsNode(
       let itemsToWrite: unknown = unwrappedItems;
       const newUniqueKeys: string[] = [];
       let skippedCount = 0;
+      let cachedSheetRows: unknown[][] | null = null;
 
       // Persistent + in-sheet duplicate prevention
       if (cfg.dedupeKeyField.trim() && Array.isArray(unwrappedItems)) {
@@ -325,6 +361,7 @@ export async function executeGoogleSheetsNode(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
           );
           const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
+          cachedSheetRows = existingRows;
           for (const v of existingRows.flat()) {
             if (v !== undefined && v !== null && String(v).trim()) {
               existingKeys.add(String(v).trim());
@@ -379,27 +416,58 @@ export async function executeGoogleSheetsNode(
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      let finalRows = rows;
-      if (cfg.includeHeaders && explicitCols.length > 0) {
+
+      if (cachedSheetRows === null && (cfg.includeHeaders || cfg.insertionMode === 'first_empty_row')) {
         try {
-          const headerCheck = await callSheets(
+          const sheetCheck = await callSheets(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
           );
-          if (!Array.isArray(headerCheck.values) || headerCheck.values.length === 0) {
-            finalRows = [explicitCols, ...rows];
-          }
+          cachedSheetRows = (Array.isArray(sheetCheck.values) ? sheetCheck.values : []) as unknown[][];
         } catch {
-          // ignore header check failure
+          cachedSheetRows = [];
+        }
+      }
+
+      let finalRows = rows;
+      if (cfg.includeHeaders && explicitCols.length > 0) {
+        const nonEmptyHeaderCheck = findLastNonEmptyRow(cachedSheetRows ?? []);
+        if (nonEmptyHeaderCheck === 0) {
+          finalRows = [explicitCols, ...rows];
         }
       }
 
       const effectiveInputOption = cfg.valueInputOption === 'USER_ENTERED' ? 'RAW' : cfg.valueInputOption;
-      const result = await callSheets(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=${effectiveInputOption}&insertDataOption=INSERT_ROWS`,
-        'POST',
-        { values: finalRows },
-        true,
-      );
+      let targetRange = range;
+      let result: Record<string, unknown>;
+
+      if (cfg.insertionMode === 'first_empty_row') {
+        const parsed = parseA1Range(range);
+        const lastNonEmpty = findLastNonEmptyRow(cachedSheetRows ?? []);
+        const baseStartRow = parsed.startRow ?? 1;
+        const writeStartRow = baseStartRow + lastNonEmpty;
+        const writeEndRow = writeStartRow + finalRows.length - 1;
+        targetRange = `${parsed.sheetPrefix}${parsed.startCol}${writeStartRow}:${parsed.endCol}${writeEndRow}`;
+        result = await callSheets(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(targetRange)}?valueInputOption=${effectiveInputOption}`,
+          'PUT',
+          { values: finalRows },
+          true,
+        );
+      } else if (cfg.insertionMode === 'explicit_range') {
+        result = await callSheets(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=${effectiveInputOption}`,
+          'PUT',
+          { values: finalRows },
+          true,
+        );
+      } else {
+        result = await callSheets(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=${effectiveInputOption}&insertDataOption=INSERT_ROWS`,
+          'POST',
+          { values: finalRows },
+          true,
+        );
+      }
 
       if (isUuidWorkspace && newUniqueKeys.length > 0) {
         await prisma.deduplicationRecord.createMany({
@@ -413,11 +481,48 @@ export async function executeGoogleSheetsNode(
       }
 
       const updates = (result.updates ?? {}) as { updatedRange?: string; updatedRows?: number };
-      const inserted = updates.updatedRows ?? rows.length;
+      const actualUpdatedRange = String(updates.updatedRange ?? result.updatedRange ?? targetRange);
+      const inserted = Number(updates.updatedRows ?? result.updatedRows ?? finalRows.length);
+
+      let verified = false;
+      let verifiedRowCount: number | null = null;
+      if (cfg.verifyWrite) {
+        if (inserted < finalRows.length) {
+          throw new PermanentNodeError(
+            `Google Sheets write verification failed: expected ${finalRows.length} rows, API reported ${inserted}.`,
+          );
+        }
+        try {
+          const readback = await callSheets(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(actualUpdatedRange)}`,
+          );
+          if (Array.isArray(readback.values)) {
+            verifiedRowCount = findLastNonEmptyRow(readback.values as unknown[][]);
+            if (
+              cfg.insertionMode !== 'append' &&
+              verifiedRowCount < finalRows.length
+            ) {
+              throw new PermanentNodeError(
+                `Google Sheets readback verification failed: expected ${finalRows.length} rows in "${actualUpdatedRange}", found ${verifiedRowCount}.`,
+              );
+            }
+            verified = true;
+          }
+        } catch (err) {
+          if (err instanceof PermanentNodeError && err.message.includes('readback verification failed')) {
+            throw err;
+          }
+          // Non-fatal if readback endpoint is unreachable, API response already confirmed count
+        }
+      }
+
       return {
         output: {
-          updatedRange: updates.updatedRange ?? range,
+          updatedRange: actualUpdatedRange,
           updatedRows: inserted,
+          insertionMode: cfg.insertionMode,
+          verified,
+          verifiedRowCount,
           metrics: {
             fetched: totalFetched,
             processed: totalFetched,
@@ -429,7 +534,7 @@ export async function executeGoogleSheetsNode(
         logs: [
           {
             level: 'info',
-            message: `Appended ${inserted} row(s) to Google Sheets (skipped ${skippedCount} duplicate(s))`,
+            message: `Wrote ${inserted} row(s) to ${actualUpdatedRange} via ${cfg.insertionMode} (skipped ${skippedCount} duplicate(s), verified=${verified})`,
             timestamp: new Date().toISOString(),
           },
         ],
