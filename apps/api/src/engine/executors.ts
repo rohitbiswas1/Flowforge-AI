@@ -1,7 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
 import {
   AiTextProcessorConfigSchema,
+  AssertDataConfigSchema,
   ConsoleOutputConfigSchema,
+  DataGeneratorConfigSchema,
+  DataGeneratorFieldSchema,
   DataTransformConfigSchema,
   DelayConfigSchema,
   FilterConfigSchema,
@@ -437,10 +440,16 @@ const aiTextProcessorExecutor: NodeExecutor = async ({ node, input, context }) =
     },
   });
 
+  const finishReason = response.candidates?.[0]?.finishReason ?? null;
+  if (finishReason === 'MAX_TOKENS') {
+    context.log('warn', 'AI Text Processor output was truncated (finishReason: MAX_TOKENS).');
+  }
+
   return {
     output: {
       text: response.text ?? '',
       model: cfg.model,
+      finishReason,
       usageMetadata: response.usageMetadata ?? null,
     },
     activeOutputPorts: ['out'],
@@ -571,6 +580,269 @@ const saveResultExecutor: NodeExecutor = async ({ node, input, context }) => {
   };
 };
 
+const GENERATOR_FIRST_NAMES = [
+  'Aarav', 'Maya', 'Liam', 'Sophia', 'Noah', 'Zara', 'Ethan', 'Priya',
+  'Lucas', 'Ananya', 'Mateo', 'Elena', 'Oliver', 'Nadia', 'Kai', 'Sana',
+];
+const GENERATOR_LAST_NAMES = [
+  'Sharma', 'Patel', 'Chen', 'Garcia', 'Kim', 'Miller', 'Singh', 'Nakamura',
+  'Silva', 'Hassan', 'Walker', 'Das', 'Lopez', 'Kowalski', 'Reed', 'Iyer',
+];
+
+function formatUtcYyyyMmDd(baseMs: number, addDays: number): string {
+  const dt = new Date(baseMs + addDays * 86_400_000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseStartDateUtcMs(raw?: string): number {
+  const s = (raw ?? '2025-01-01').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!match) {
+    throw new PermanentNodeError(`Invalid startDate "${s}" in Data Generator. Expected YYYY-MM-DD.`);
+  }
+  const ms = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(ms)) {
+    throw new PermanentNodeError(`Invalid startDate "${s}" in Data Generator.`);
+  }
+  return ms;
+}
+
+const dataGeneratorExecutor: NodeExecutor = async ({ node, context }) => {
+  const cfg = DataGeneratorConfigSchema.parse(node.config ?? {});
+
+  let rawFields: unknown;
+  try {
+    rawFields = JSON.parse(cfg.fieldsJson);
+  } catch {
+    throw new PermanentNodeError('Invalid JSON in Data Generator fieldsJson.');
+  }
+
+  if (!Array.isArray(rawFields) || rawFields.length === 0) {
+    throw new PermanentNodeError('Data Generator fieldsJson must be a non-empty JSON array.');
+  }
+
+  const fields = rawFields.map((item, idx) => {
+    const parsed = DataGeneratorFieldSchema.safeParse(item);
+    if (!parsed.success) {
+      throw new PermanentNodeError(
+        `Invalid field definition at index ${idx}: ${parsed.error.errors.map((e) => e.message).join(', ')}`,
+      );
+    }
+    return parsed.data;
+  });
+
+  // Pre-validate date and rotating fields once before looping
+  const dateBaseMs = new Map<string, number>();
+  for (const f of fields) {
+    if (f.type === 'date') {
+      dateBaseMs.set(f.name, parseStartDateUtcMs(f.startDate));
+    } else if (f.type === 'rotating' && (!f.values || f.values.length === 0)) {
+      throw new PermanentNodeError(`Rotating field "${f.name}" requires a non-empty "values" array.`);
+    }
+  }
+
+  const records: Array<Record<string, unknown>> = [];
+  const total = cfg.recordCount;
+  const batchSize = cfg.batchSize;
+
+  for (let offset = 0; offset < total; offset += batchSize) {
+    if (context.signal.aborted) {
+      throw new Error('Execution cancelled during Data Generator batch');
+    }
+
+    const end = Math.min(offset + batchSize, total);
+    for (let i = offset; i < end; i++) {
+      const record: Record<string, unknown> = {};
+      for (const f of fields) {
+        const start = f.start ?? 1;
+        switch (f.type) {
+          case 'sequential_id': {
+            const num = start + i;
+            record[f.name] = f.prefix ? `${f.prefix}${num}` : num;
+            break;
+          }
+          case 'padded_number': {
+            const num = start + i;
+            const padded = String(num).padStart(f.pad ?? 3, '0');
+            record[f.name] = `${f.prefix ?? ''}${padded}`;
+            break;
+          }
+          case 'name': {
+            if (f.prefix) {
+              const padded = String(start + i).padStart(f.pad ?? 3, '0');
+              record[f.name] = `${f.prefix} ${padded}`;
+            } else {
+              const first = GENERATOR_FIRST_NAMES[i % GENERATOR_FIRST_NAMES.length]!;
+              const last =
+                GENERATOR_LAST_NAMES[
+                  Math.floor(i / GENERATOR_FIRST_NAMES.length) % GENERATOR_LAST_NAMES.length
+                ]!;
+              const cycle = Math.floor(
+                i / (GENERATOR_FIRST_NAMES.length * GENERATOR_LAST_NAMES.length),
+              );
+              record[f.name] = cycle > 0 ? `${first} ${last} ${cycle + 1}` : `${first} ${last}`;
+            }
+            break;
+          }
+          case 'date': {
+            const baseMs = dateBaseMs.get(f.name)!;
+            record[f.name] = formatUtcYyyyMmDd(baseMs, i * (f.stepDays ?? 1));
+            break;
+          }
+          case 'static': {
+            record[f.name] = f.value ?? '';
+            break;
+          }
+          case 'rotating': {
+            const vals = f.values!;
+            record[f.name] = vals[i % vals.length];
+            break;
+          }
+        }
+      }
+      records.push(record);
+    }
+
+    // Enforce configurable payload limit per batch to protect memory on 8 GB hosts
+    const payloadBytes = Buffer.byteLength(JSON.stringify(records), 'utf8');
+    if (payloadBytes > context.limits.maxPayloadBytes) {
+      throw new PermanentNodeError(
+        `Data Generator payload (${payloadBytes} bytes) exceeded configured maxPayloadBytes limit (${context.limits.maxPayloadBytes} bytes) at ${records.length} records.`,
+      );
+    }
+  }
+
+  context.log('info', `Generated ${records.length} deterministic records in batches of ${batchSize}.`);
+
+  const outputKey = cfg.outputKey.trim();
+  const output = outputKey
+    ? { [outputKey]: records, count: records.length, batchSize }
+    : records;
+
+  return {
+    output,
+    activeOutputPorts: ['out'],
+    metadata: { generatedCount: records.length, batchSize },
+  };
+};
+
+const COMMON_ARRAY_KEYS = [
+  'records',
+  'rows',
+  'values',
+  'items',
+  'commits',
+  'issues',
+  'pullRequests',
+  'repositories',
+  'messages',
+  'matches',
+];
+
+function extractArrayForAssertion(input: unknown, arrayPath: string): unknown[] | null {
+  if (arrayPath) {
+    const resolved = getBySafePath(input, arrayPath);
+    return Array.isArray(resolved) ? resolved : null;
+  }
+  if (Array.isArray(input)) return input;
+  if (input !== null && typeof input === 'object') {
+    const obj = input as Record<string, unknown>;
+    for (const key of COMMON_ARRAY_KEYS) {
+      if (Array.isArray(obj[key])) {
+        return obj[key] as unknown[];
+      }
+    }
+  }
+  return null;
+}
+
+const assertDataExecutor: NodeExecutor = async ({ node, input, context }) => {
+  const cfg = AssertDataConfigSchema.parse(node.config ?? {});
+  const violations: string[] = [];
+
+  const arr = extractArrayForAssertion(input, cfg.arrayPath.trim());
+  if (!arr) {
+    violations.push('Input data is not an array and no array field was found.');
+  } else {
+    if (cfg.expectedCount >= 0 && arr.length !== cfg.expectedCount) {
+      violations.push(`Expected exactly ${cfg.expectedCount} records, got ${arr.length}.`);
+    }
+    if (cfg.minCount >= 0 && arr.length < cfg.minCount) {
+      violations.push(`Expected at least ${cfg.minCount} records, got ${arr.length}.`);
+    }
+
+    const reqFields = cfg.requiredFields
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (reqFields.length > 0) {
+      let missingReported = 0;
+      for (let i = 0; i < arr.length && missingReported < 5; i++) {
+        const item = arr[i];
+        if (item === null || typeof item !== 'object') {
+          violations.push(`Record at index ${i} is not an object.`);
+          missingReported++;
+          continue;
+        }
+        for (const field of reqFields) {
+          const val = getBySafePath(item, field);
+          if (val === undefined || val === null || String(val).trim() === '') {
+            violations.push(`Missing required field "${field}" at record index ${i}.`);
+            missingReported++;
+            if (missingReported >= 5) break;
+          }
+        }
+      }
+    }
+
+    if (cfg.uniqueField) {
+      const seen = new Set<string>();
+      let dupReported = 0;
+      for (let i = 0; i < arr.length && dupReported < 5; i++) {
+        const item = arr[i];
+        const val = item && typeof item === 'object' ? getBySafePath(item, cfg.uniqueField) : undefined;
+        if (val === undefined || val === null || String(val).trim() === '') {
+          violations.push(`Missing uniqueField "${cfg.uniqueField}" at record index ${i}.`);
+          dupReported++;
+          continue;
+        }
+        const key = String(val);
+        if (seen.has(key)) {
+          violations.push(`Duplicate value "${key}" for uniqueField "${cfg.uniqueField}" at index ${i}.`);
+          dupReported++;
+        } else {
+          seen.add(key);
+        }
+      }
+    }
+  }
+
+  const checkedCount = arr ? arr.length : 0;
+  if (violations.length > 0) {
+    const summary = violations.slice(0, 5).join(' ');
+    context.log('warn', `Assert / Validate Data failed: ${summary}`);
+    if (cfg.failOnViolation) {
+      throw new PermanentNodeError(`Data assertion failed: ${summary}`);
+    }
+    return {
+      output: { passed: false, count: checkedCount, violations, data: input },
+      activeOutputPorts: ['out'],
+      metadata: { assertionPassed: false, checkedCount, violationCount: violations.length },
+    };
+  }
+
+  context.log('info', `Assert / Validate Data passed (${checkedCount} records validated).`);
+  return {
+    output: input,
+    activeOutputPorts: ['out'],
+    metadata: { assertionPassed: true, checkedCount, violationCount: 0 },
+  };
+};
+
 export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
   manual_trigger: manualTriggerExecutor,
   schedule_trigger: scheduleTriggerExecutor,
@@ -584,6 +856,8 @@ export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
   delay: delayExecutor,
   console_output: consoleOutputExecutor,
   save_result: saveResultExecutor,
+  data_generator: dataGeneratorExecutor,
+  assert_data: assertDataExecutor,
 };
 
 export function getNodeExecutor(type: string): NodeExecutor | undefined {

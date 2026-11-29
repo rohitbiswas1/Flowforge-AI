@@ -46,8 +46,10 @@
 - [ ] Complete documentation suite (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `API.md`, `NODE_DEVELOPMENT.md`, `ROADMAP.md`, `DEPLOYMENT.md`)
 
 ## Phase 6 — External Integrations & Reliability Upgrades (Completed)
-- [x] Modular integration registry (`INTEGRATION_DEFINITIONS`) & 32 total registered nodes
+- [x] Modular integration registry (`INTEGRATION_DEFINITIONS`) & 34 total registered nodes (14 core + 20 integration)
 - [x] Generic REST API, GitHub (7 nodes), Google OAuth 2.0 + PKCE, Google Sheets (5 nodes), Gmail (5 nodes), Telegram (3 nodes)
 - [x] Secure account email change & Google account linking (`Settings → Account`)
 - [x] Persistent `DeduplicationRecord` SHA deduplication, `YYYY-MM-DD` date normalization, explicit `columnOrder` / `includeHeaders`, empty dataset no-op handling, and execution metrics (`fetched`, `processed`, `inserted`, `skipped`, `failed`)
-- [x] 62 / 62 Vitest tests (including 10/50/100-record benchmarks) & 6 / 6 Playwright E2E specs passing
+- [x] Native `data_generator` node (deterministic 1–10,000 records in bounded batches, no `eval`, respects `maxPayloadBytes`) and `assert_data` node (exact/min count, required fields, uniqueness checks, fails execution on violation)
+- [x] AI Workflow Generator compact `data_generator` / `assert_data` guidance, `finishReason` truncation detection (`MAX_TOKENS`), and optional structured `responseSchema` support
+- [x] 66 / 66 Vitest tests (including 1, 199, 500, 1,000, and 10,000-record generator benchmarks) & 6 / 6 Playwright E2E specs passing

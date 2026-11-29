@@ -140,6 +140,44 @@ export const SaveResultConfigSchema = z.object({
   format: z.enum(['json', 'csv', 'text']).default('json'),
 });
 
+export const DataGeneratorFieldSchema = z.object({
+  name: z.string().trim().min(1, 'Field name is required').max(80),
+  type: z.enum(['sequential_id', 'padded_number', 'name', 'date', 'static', 'rotating']),
+  prefix: z.string().max(40).optional(),
+  start: z.coerce.number().int().optional(),
+  pad: z.coerce.number().int().min(1).max(12).optional(),
+  startDate: z.string().max(32).optional(),
+  stepDays: z.coerce.number().int().min(0).max(3650).optional(),
+  value: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  values: z.array(z.union([z.string(), z.number(), z.boolean()])).max(100).optional(),
+});
+
+export const DataGeneratorConfigSchema = z.object({
+  recordCount: z.coerce.number().int().min(1).max(10000).default(10),
+  fieldsJson: z
+    .string()
+    .min(2, 'Field schema JSON is required')
+    .max(16000)
+    .default(
+      JSON.stringify([
+        { name: 'id', type: 'sequential_id', prefix: 'REC-', start: 1 },
+        { name: 'name', type: 'name' },
+        { name: 'date', type: 'date', startDate: '2025-01-01', stepDays: 1 },
+      ]),
+    ),
+  batchSize: z.coerce.number().int().min(1).max(1000).default(500),
+  outputKey: z.string().trim().max(80).default('records'),
+});
+
+export const AssertDataConfigSchema = z.object({
+  arrayPath: z.string().trim().max(120).default(''),
+  expectedCount: z.coerce.number().int().min(-1).max(100000).default(-1),
+  minCount: z.coerce.number().int().min(-1).max(100000).default(-1),
+  requiredFields: z.string().max(1000).default(''),
+  uniqueField: z.string().trim().max(120).default(''),
+  failOnViolation: z.coerce.boolean().default(true),
+});
+
 // --- Registry ---
 
 export const NODE_DEFINITIONS: NodeDefinition[] = [
@@ -549,6 +587,120 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { label: 'CSV', value: 'csv' },
           { label: 'Text', value: 'text' },
         ],
+      },
+    ],
+    executionAvailable: true,
+    schemaVersion: 1,
+  },
+  {
+    type: 'data_generator',
+    name: 'Data Generator',
+    description: 'Deterministically generate 1–10,000 structured records in bounded batches without code execution.',
+    category: 'action',
+    icon: 'Database',
+    inputs: [{ id: 'in', label: 'Input', dataType: 'any' }],
+    outputs: [{ id: 'out', label: 'Records', dataType: 'json' }],
+    configSchema: DataGeneratorConfigSchema,
+    defaultConfig: {
+      recordCount: 10,
+      fieldsJson: JSON.stringify([
+        { name: 'id', type: 'sequential_id', prefix: 'REC-', start: 1 },
+        { name: 'name', type: 'name' },
+        { name: 'date', type: 'date', startDate: '2025-01-01', stepDays: 1 },
+      ]),
+      batchSize: 500,
+      outputKey: 'records',
+    },
+    fields: [
+      {
+        name: 'recordCount',
+        label: 'Record Count (1–10,000)',
+        type: 'number',
+        min: 1,
+        max: 10000,
+        required: true,
+      },
+      {
+        name: 'fieldsJson',
+        label: 'Field Schema (JSON Array)',
+        type: 'json',
+        required: true,
+        helperText:
+          'Array of { name, type: "sequential_id"|"padded_number"|"name"|"date"|"static"|"rotating", prefix?, start?, pad?, startDate?, stepDays?, value?, values? }',
+      },
+      {
+        name: 'batchSize',
+        label: 'Batch Size (1–1,000)',
+        type: 'number',
+        min: 1,
+        max: 1000,
+      },
+      {
+        name: 'outputKey',
+        label: 'Output Key',
+        type: 'text',
+        placeholder: 'records',
+        helperText: 'Wrap generated array under this key (leave empty to output raw array).',
+      },
+    ],
+    executionAvailable: true,
+    schemaVersion: 1,
+  },
+  {
+    type: 'assert_data',
+    name: 'Assert / Validate Data',
+    description: 'Validate record count, required fields, and uniqueness; fail execution on violation.',
+    category: 'logic',
+    icon: 'ShieldCheck',
+    inputs: [{ id: 'in', label: 'Input', dataType: 'any' }],
+    outputs: [{ id: 'out', label: 'Validated', dataType: 'any' }],
+    configSchema: AssertDataConfigSchema,
+    defaultConfig: {
+      arrayPath: '',
+      expectedCount: -1,
+      minCount: -1,
+      requiredFields: '',
+      uniqueField: '',
+      failOnViolation: true,
+    },
+    fields: [
+      {
+        name: 'arrayPath',
+        label: 'Array Path (Optional)',
+        type: 'text',
+        placeholder: 'records',
+        helperText: 'Dot path to array (auto-detects records/rows/values if blank).',
+      },
+      {
+        name: 'expectedCount',
+        label: 'Expected Exact Count (-1 to skip)',
+        type: 'number',
+        min: -1,
+        max: 100000,
+      },
+      {
+        name: 'minCount',
+        label: 'Minimum Count (-1 to skip)',
+        type: 'number',
+        min: -1,
+        max: 100000,
+      },
+      {
+        name: 'requiredFields',
+        label: 'Required Fields (comma-separated)',
+        type: 'text',
+        placeholder: 'Name, Project, Start Date',
+      },
+      {
+        name: 'uniqueField',
+        label: 'Unique Field',
+        type: 'text',
+        placeholder: 'id',
+      },
+      {
+        name: 'failOnViolation',
+        label: 'Fail Execution on Violation',
+        type: 'boolean',
       },
     ],
     executionAvailable: true,

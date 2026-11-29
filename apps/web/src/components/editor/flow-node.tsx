@@ -16,6 +16,7 @@ import {
   Play,
   Send,
   Sheet,
+  ShieldCheck,
   Shuffle,
   Sparkles,
   Terminal,
@@ -100,6 +101,8 @@ function renderIcon(iconName: string) {
       return <Mail className={cls} />;
     case 'Send':
       return <Send className={cls} />;
+    case 'ShieldCheck':
+      return <ShieldCheck className={cls} />;
     default:
       return <Globe className={cls} />;
   }
@@ -123,6 +126,12 @@ function getConfigSummary(nodeType: string, config: Record<string, unknown>): st
       return `Wait ${String(config.duration ?? 5)} ${String(config.unit ?? 'seconds')}`;
     case 'save_result':
       return `${String(config.resultName ?? 'output')} (${String(config.format ?? 'json')})`;
+    case 'data_generator':
+      return `${String(config.recordCount ?? 10)} records (batch ${String(config.batchSize ?? 500)})`;
+    case 'assert_data':
+      return Number(config.expectedCount ?? -1) >= 0
+        ? `Expect ${String(config.expectedCount)} records`
+        : 'Validate schema & uniqueness';
     default:
       return 'Configured';
   }

@@ -21,7 +21,8 @@ import {
 import { executeGmailNode, sanitizeHtmlForEmail } from './integrations/providers/gmail.js';
 import { executeTelegramNode, verifyTelegramCredential } from './integrations/providers/telegram.js';
 import { generateWorkflowWithAi } from './ai/workflow-generator.js';
-import { getNodeExecutor } from './engine/executors.js';
+import { getNodeExecutor, PermanentNodeError } from './engine/executors.js';
+import { executeWorkflowDag } from './engine/dag-runner.js';
 import { resolveExpressionValue } from './engine/expressions.js';
 import type { NodeExecutionContext } from './engine/types.js';
 import type { ExpressionScope } from './engine/expressions.js';
@@ -623,5 +624,258 @@ describe('Phase 6: External Integrations & Security', () => {
         failed: 0,
       });
     }
+  });
+
+  it('generates 1, 199, 500, 1000, and 10000 deterministic records in bounded batches respecting payload limits', async () => {
+    const genExec = getNodeExecutor('data_generator')!;
+    expect(genExec).toBeDefined();
+
+    const fieldsJson = JSON.stringify([
+      { name: 'id', type: 'sequential_id', prefix: 'REC-', start: 1 },
+      { name: 'code', type: 'padded_number', prefix: 'DEV-', start: 1, pad: 4 },
+      { name: 'Name', type: 'name', prefix: 'Developer', start: 1, pad: 3 },
+      { name: 'Project', type: 'rotating', values: ['FlowForge', 'AI Core'] },
+      { name: 'Status', type: 'static', value: 'Active' },
+      { name: 'Start Date', type: 'date', startDate: '2025-01-01', stepDays: 1 },
+    ]);
+
+    for (const count of [1, 199, 500, 1000]) {
+      const ctx = mockContext();
+      const res = await genExec({
+        node: {
+          id: 'gen-1',
+          type: 'data_generator',
+          category: 'action',
+          label: 'Generator',
+          position: { x: 0, y: 0 },
+          config: { recordCount: count, batchSize: 250, outputKey: 'records', fieldsJson },
+        },
+        input: {},
+        context: ctx,
+      });
+
+      const out = res.output as { records: Array<Record<string, unknown>>; count: number };
+      expect(out.count).toBe(count);
+      expect(out.records).toHaveLength(count);
+      expect(out.records[0]).toEqual({
+        id: 'REC-1',
+        code: 'DEV-0001',
+        Name: 'Developer 001',
+        Project: 'FlowForge',
+        Status: 'Active',
+        'Start Date': '2025-01-01',
+      });
+      if (count >= 199) {
+        expect(out.records[198]).toEqual({
+          id: 'REC-199',
+          code: 'DEV-0199',
+          Name: 'Developer 199',
+          Project: 'FlowForge',
+          Status: 'Active',
+          'Start Date': '2025-07-18',
+        });
+      }
+    }
+
+    // 10,000 records with tight default maxPayloadBytes (512 KB) must respect limit
+    const tightCtx = mockContext();
+    await expect(
+      genExec({
+        node: {
+          id: 'gen-10k-tight',
+          type: 'data_generator',
+          category: 'action',
+          label: 'Generator 10K Tight',
+          position: { x: 0, y: 0 },
+          config: { recordCount: 10000, batchSize: 500, outputKey: 'records', fieldsJson },
+        },
+        input: {},
+        context: tightCtx,
+      }),
+    ).rejects.toThrow(/maxPayloadBytes/i);
+
+    // 10,000 records with raised maxPayloadBytes (4 MB) succeeds cleanly
+    const largeCtx = mockContext();
+    largeCtx.limits = { ...largeCtx.limits, maxPayloadBytes: 4 * 1024 * 1024 };
+    const t0 = performance.now();
+    const res10k = await genExec({
+      node: {
+        id: 'gen-10k',
+        type: 'data_generator',
+        category: 'action',
+        label: 'Generator 10K',
+        position: { x: 0, y: 0 },
+        config: { recordCount: 10000, batchSize: 500, outputKey: 'records', fieldsJson },
+      },
+      input: {},
+      context: largeCtx,
+    });
+    const elapsedMs = performance.now() - t0;
+    console.log(`[perf] data_generator(10000 records): ${elapsedMs.toFixed(2)}ms`);
+
+    const out10k = res10k.output as { records: Array<Record<string, unknown>>; count: number };
+    expect(out10k.count).toBe(10000);
+    expect(out10k.records).toHaveLength(10000);
+    expect(out10k.records[9999]?.id).toBe('REC-10000');
+  });
+
+  it('enforces Assert / Validate Data checks and fails DAG execution on mandatory assertion violations', async () => {
+    const assertExec = getNodeExecutor('assert_data')!;
+    expect(assertExec).toBeDefined();
+
+    // Passing case
+    const passRes = await assertExec({
+      node: {
+        id: 'a1',
+        type: 'assert_data',
+        category: 'logic',
+        label: 'Assert',
+        position: { x: 0, y: 0 },
+        config: {
+          arrayPath: 'records',
+          expectedCount: 2,
+          requiredFields: 'id, Name',
+          uniqueField: 'id',
+          failOnViolation: true,
+        },
+      },
+      input: { records: [{ id: '1', Name: 'Alice' }, { id: '2', Name: 'Bob' }] },
+      context: mockContext(),
+    });
+    expect(passRes.metadata?.assertionPassed).toBe(true);
+
+    // Duplicate uniqueField -> PermanentNodeError
+    await expect(
+      assertExec({
+        node: {
+          id: 'a2',
+          type: 'assert_data',
+          category: 'logic',
+          label: 'Assert',
+          position: { x: 0, y: 0 },
+          config: {
+            arrayPath: 'records',
+            expectedCount: 2,
+            requiredFields: 'id, Name',
+            uniqueField: 'id',
+            failOnViolation: true,
+          },
+        },
+        input: { records: [{ id: '1', Name: 'Alice' }, { id: '1', Name: 'Bob' }] },
+        context: mockContext(),
+      }),
+    ).rejects.toThrow(PermanentNodeError);
+
+    // Full DAG execution fails when expectedCount (199) is not met (only 1 record provided)
+    const dagRes = await executeWorkflowDag({
+      executionId: 'exec-assert-fail',
+      workflowId: 'wf-assert-fail',
+      workspaceId: 'ws-assert-fail',
+      triggerType: 'MANUAL',
+      nodes: [
+        {
+          id: 'n1',
+          type: 'data_generator',
+          category: 'action',
+          label: 'Generate 1',
+          position: { x: 0, y: 0 },
+          config: {
+            recordCount: 1,
+            batchSize: 10,
+            outputKey: 'records',
+            fieldsJson: JSON.stringify([{ name: 'Name', type: 'name', prefix: 'Dev', start: 1 }]),
+          },
+        },
+        {
+          id: 'n2',
+          type: 'assert_data',
+          category: 'logic',
+          label: 'Assert 199',
+          position: { x: 200, y: 0 },
+          config: {
+            arrayPath: 'records',
+            expectedCount: 199,
+            requiredFields: 'Name',
+            uniqueField: 'Name',
+            failOnViolation: true,
+          },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' }],
+      getCredential: async () => '',
+    });
+    expect(dagRes.status).toBe('FAILED');
+    expect(dagRes.errorMessage).toContain('Expected exactly 199 records, got 1');
+  });
+
+  it('detects truncated Gemini responses and guides AI generator to use data_generator for bulk records', async () => {
+    await expect(
+      generateWorkflowWithAi(
+        { prompt: 'Generate 199 records and write to Google Sheets', apiKey: 'test-key' },
+        async () => ({
+          text: '{"name":"Broken","nodes":[{"id":"n1"',
+          model: 'gemini-2.5-flash',
+          latencyMs: 50,
+          usage: { candidatesTokenCount: 8192 },
+          finishReason: 'MAX_TOKENS',
+        }),
+      ),
+    ).rejects.toThrow(/truncated|MAX_TOKENS/i);
+
+    let capturedSystemPrompt = '';
+    const okProposal = await generateWorkflowWithAi(
+      { prompt: 'Generate 199 records and save to Google Sheets', apiKey: 'test-key' },
+      async (sys) => {
+        capturedSystemPrompt = sys;
+        return {
+          text: JSON.stringify({
+            name: 'Bulk Generator Flow',
+            description: 'Uses data_generator and assert_data',
+            detectedLanguage: 'en',
+            nodes: [
+              { id: 'n1', type: 'manual_trigger', label: 'Start', config: {}, explanation: 'Start' },
+              {
+                id: 'n2',
+                type: 'data_generator',
+                label: 'Generate 199',
+                config: {
+                  recordCount: 199,
+                  batchSize: 100,
+                  outputKey: 'records',
+                  fieldsJson: JSON.stringify([{ name: 'Name', type: 'name', prefix: 'Dev', start: 1 }]),
+                },
+                explanation: 'Generate 199 records',
+              },
+              {
+                id: 'n3',
+                type: 'assert_data',
+                label: 'Assert 199',
+                config: { arrayPath: 'records', expectedCount: 199, requiredFields: 'Name', uniqueField: 'Name', failOnViolation: true },
+                explanation: 'Validate count',
+              },
+            ],
+            edges: [
+              { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' },
+              { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
+            ],
+            requiredCredentials: [],
+            missingParameters: [],
+            clarificationQuestions: [],
+            warnings: [],
+            assumptions: [],
+            explanation: 'Generated bulk workflow',
+            unsupportedRequests: [],
+            changeSummary: [],
+          }),
+          model: 'gemini-2.5-flash',
+          latencyMs: 40,
+          usage: null,
+          finishReason: 'STOP',
+        };
+      },
+    );
+    expect(capturedSystemPrompt).toContain('data_generator');
+    expect(capturedSystemPrompt).toContain('assert_data');
+    expect(okProposal.graph.nodes.some((n) => n.type === 'data_generator')).toBe(true);
   });
 });

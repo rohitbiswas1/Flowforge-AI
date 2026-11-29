@@ -20,7 +20,13 @@ import { generateJsonWithGemini, type GeminiUsage } from './gemini-client.js';
 export type GeminiCaller = (
   systemInstruction: string,
   userPrompt: string,
-) => Promise<{ text: string; model: string; latencyMs: number; usage: GeminiUsage | null }>;
+) => Promise<{
+  text: string;
+  model: string;
+  latencyMs: number;
+  usage: GeminiUsage | null;
+  finishReason?: string | null;
+}>;
 
 export interface GeneratedWorkflowProposal {
   graph: WorkflowGraph;
@@ -74,11 +80,13 @@ function buildRegistrySpecPrompt(): string {
     '2. Use ONLY valid sourceHandle values from the source node outputs (e.g. "out", or "true"/"false" for if_else) and valid targetHandle values ("in").',
     '3. Supported integrations are: http_api (http_request), github (github_*), google_sheets (google_sheets_*), gmail (gmail_*), telegram (telegram_*), and gemini (ai_text_processor). Never invent unsupported integrations (e.g., Slack, Discord, Notion, Jira); if requested, list them in unsupportedRequests and suggest supported alternatives.',
     '4. For any node with credentialProvider != null, add an entry to requiredCredentials explaining which account/token the user must connect.',
-    '5. Use accurate upstream output field names and expressions: github_list_commits outputs { commits, count }; github_list_issues outputs { issues, count }; ai_text_processor outputs { text }; json_parser parses config.inputField ("text" after ai_text_processor, "body" after http_request). When data_transform maps an array field, set config.arrayPath (e.g. "commits" or "records") and pass "{{input}}" to google_sheets_append_rows valuesJson with config.columnOrder and config.dedupeKeyField (e.g. "sha" or "id") when appropriate.',
-    '6. For AI-generated email workflows, prefer gmail_create_draft; if gmail_send_message is used, keep config.approved = false so the user explicitly approves before sending.',
-    '6. Never include real API keys, passwords, or private/localhost URLs (use https://api.example.com/... placeholders when URL is unspecified).',
-    '7. Support English (en), Hindi (hi), and Bengali (bn). Set detectedLanguage to "en", "hi", or "bn" and write explanation/clarificationQuestions in the user language when appropriate.',
-    '8. Return strictly valid JSON matching this structure: { name, description, detectedLanguage, nodes: [{ id, type, label, config, explanation }], edges: [{ id, source, target, sourceHandle, targetHandle }], requiredCredentials: [{ nodeId, provider, reason }], missingParameters: [{ nodeId, field, reason }], clarificationQuestions: [], warnings: [], assumptions: [], explanation, unsupportedRequests: [{ requested, alternative }], changeSummary: [] }.',
+    '5. Use accurate upstream output field names and expressions: github_list_commits outputs { commits, count }; github_list_issues outputs { issues, count }; data_generator outputs { records, count, batchSize }; ai_text_processor outputs { text }; json_parser parses config.inputField ("text" after ai_text_processor, "body" after http_request). When data_transform maps an array field, set config.arrayPath (e.g. "commits" or "records") and pass "{{input}}" to google_sheets_append_rows valuesJson with config.columnOrder and config.dedupeKeyField (e.g. "sha" or "id") when appropriate.',
+    '6. BULK DATA GENERATION RULE: Whenever the user asks to generate, test, or insert synthetic/bulk datasets (more than 10 records, or 1–10,000 records), ALWAYS use the native "data_generator" node with a compact "fieldsJson" schema (types: "sequential_id", "padded_number", "name", "date", "static", "rotating") and "recordCount". NEVER embed more than 10 literal JSON records in manual_trigger.sampleInputJson or ai_text_processor.',
+    '7. DATA VALIDATION RULE: When a workflow generates or processes a specific target record count (e.g., 199 records) or requires non-empty/unique fields, insert an "assert_data" node (with expectedCount, requiredFields, and uniqueField) so partial or empty datasets fail loudly instead of silently succeeding.',
+    '8. For AI-generated email workflows, prefer gmail_create_draft; if gmail_send_message is used, keep config.approved = false so the user explicitly approves before sending.',
+    '9. Never include real API keys, passwords, or private/localhost URLs (use https://api.example.com/... placeholders when URL is unspecified).',
+    '10. Support English (en), Hindi (hi), and Bengali (bn). Set detectedLanguage to "en", "hi", or "bn" and write explanation/clarificationQuestions in the user language when appropriate.',
+    '11. Return strictly valid JSON matching this structure: { name, description, detectedLanguage, nodes: [{ id, type, label, config, explanation }], edges: [{ id, source, target, sourceHandle, targetHandle }], requiredCredentials: [{ nodeId, provider, reason }], missingParameters: [{ nodeId, field, reason }], clarificationQuestions: [], warnings: [], assumptions: [], explanation, unsupportedRequests: [{ requested, alternative }], changeSummary: [] }.',
   ].join('\n');
 }
 
@@ -98,7 +106,16 @@ async function validateAndNormalizeModelOutput(
   try {
     rawJson = JSON.parse(rawText);
   } catch {
-    return { ok: false, errors: ['Model output is not valid JSON.'] };
+    const trimmed = rawText.trim();
+    const looksTruncated = trimmed.length > 0 && !trimmed.endsWith('}') && !trimmed.endsWith(']');
+    return {
+      ok: false,
+      errors: [
+        looksTruncated
+          ? 'Model output appears truncated (incomplete JSON). Use compact node configs such as data_generator instead of embedding large JSON arrays.'
+          : 'Model output is not valid JSON.',
+      ],
+    };
   }
 
   const sanitized = sanitizeJsonValue(rawJson);
@@ -209,6 +226,14 @@ async function runWithBoundedRepair(
     totalLatency += res.latencyMs;
     lastUsage = res.usage;
     model = res.model;
+
+    if (res.finishReason === 'MAX_TOKENS') {
+      throw new ApiError(
+        422,
+        'GEMINI_OUTPUT_TRUNCATED',
+        'AI response was truncated (finishReason: MAX_TOKENS). Use the native data_generator node with a compact field schema instead of embedding large JSON payloads.',
+      );
+    }
 
     const checked = await validateAndNormalizeModelOutput(res.text);
     if (checked.ok) {

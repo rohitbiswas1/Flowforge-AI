@@ -19,13 +19,28 @@ describe('Phase 6 Integration Registry', () => {
     expect(defs.length).toBeGreaterThanOrEqual(8);
   });
 
-  it('registers all 32 core + integration nodes in NODE_REGISTRY with valid default configs', () => {
+  it('registers all 34 core + integration nodes in NODE_REGISTRY with valid default configs', () => {
     const nodes = listNodeDefinitions();
-    expect(nodes).toHaveLength(32);
+    expect(nodes).toHaveLength(34);
     for (const node of nodes) {
       const res = validateNodeConfig(node.type, node.defaultConfig);
       expect(res.success).toBe(true);
     }
+  });
+
+  it('validates Data Generator and Assert Data schemas including recordCount bounds', () => {
+    expect(validateNodeConfig('data_generator', { recordCount: 199, batchSize: 100 }).success).toBe(true);
+    expect(validateNodeConfig('data_generator', { recordCount: 10000, batchSize: 500 }).success).toBe(true);
+    expect(validateNodeConfig('data_generator', { recordCount: 0 }).success).toBe(false);
+    expect(validateNodeConfig('data_generator', { recordCount: 10001 }).success).toBe(false);
+    expect(
+      validateNodeConfig('assert_data', {
+        expectedCount: 199,
+        requiredFields: 'Name, Project',
+        uniqueField: 'Name',
+        failOnViolation: true,
+      }).success,
+    ).toBe(true);
   });
 
   it('detects incompatible data mappings between upstream nodes, Data Transform, and Google Sheets', () => {

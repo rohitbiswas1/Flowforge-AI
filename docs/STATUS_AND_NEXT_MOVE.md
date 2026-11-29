@@ -1,8 +1,8 @@
 # FlowForge AI — Current Status & Next Move
 
 **Tagline:** *Automate Anything. Code Nothing.*
-**Last Updated:** November 28, 2026
-**Current Milestone:** Phase 6 Complete (External Integrations & Secure Connector Framework)
+**Last Updated:** November 29, 2026
+**Current Milestone:** Phase 6 Complete (External Integrations, Bulk Data Generation & Validation)
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 3 — Visual Workflow Editor:** Typed node registry, O(V + E) graph validation, portable JSON `1.0` format, optimistic concurrency drafts, immutable version snapshots, and `@xyflow/react` editor.
 - **Phase 4 — Custom DAG Workflow Execution Engine:** Parallel DAG runner, node executors, safe expression system, SSRF protection, Redis + BullMQ queues, cron scheduling, authenticated webhooks, and live SSE streaming.
 - **Phase 5 — Intelligent AI Workflow Generator:** Gemini API integration ([AI_WORKFLOW_GENERATOR.md](AI_WORKFLOW_GENERATOR.md)), English/Hindi/Bengali natural-language generation, conversational editing with diff preview, bounded repair loop, `O(V + E)` DAG auto-layout, and `Generate with AI` / `AI Edit` UI.
-- **Phase 6 — External Integrations & Secure Connector Framework:** Modular integration registry ([INTEGRATIONS.md](INTEGRATIONS.md)), Google OAuth 2.0 + PKCE ([OAUTH_SETUP.md](OAUTH_SETUP.md)), 32 total registered nodes across Generic REST API, GitHub (7), Google Sheets (5), Gmail (5), and Telegram (3), upgraded Credentials & Integrations Marketplace UI, AI integration awareness, and 5 integration templates.
+- **Phase 6 — External Integrations & Secure Connector Framework:** Modular integration registry ([INTEGRATIONS.md](INTEGRATIONS.md)), Google OAuth 2.0 + PKCE ([OAUTH_SETUP.md](OAUTH_SETUP.md)), 34 total registered nodes across core (14, including `data_generator` and `assert_data`) and integrations (Generic REST API, GitHub (7), Google Sheets (5), Gmail (5), Telegram (3)), AI truncation detection & compact bulk-generator rules, upgraded Credentials & Integrations Marketplace UI, and 5 integration templates.
 
 ---
 
