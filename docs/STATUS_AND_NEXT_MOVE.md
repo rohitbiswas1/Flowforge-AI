@@ -2,7 +2,7 @@
 
 **Tagline:** *Automate Anything. Code Nothing.*
 **Last Updated:** November 29, 2026
-**Current Milestone:** Phase 7 Complete (Workflow Doctor, Simulation & Observability)
+**Current Milestone:** Phase 8 Complete (Security Hardening, Production Deployment & Release Readiness)
 
 ---
 
@@ -17,11 +17,13 @@
 
 - **Phase 7 — Workflow Doctor, Simulation & Observability:** Static & runtime diagnostics ([WORKFLOW_DOCTOR.md](WORKFLOW_DOCTOR.md)), dry-run Workflow Simulator ([SIMULATION.md](SIMULATION.md)), Intelligent Data Mapping in `NodeInspector`, redacted AI Repair with diff preview & Privacy Mode consent, real-DB Execution Analytics (Avg/Med/P95 latency, per-node & provider reliability, record metrics, AI cost estimates), English/Hindi/Bengali Workflow Explainer, and in-app failure notifications.
 
+- **Phase 8 — Security Hardening, Production Deployment & Release Readiness:** Strict production `validateEnv`, `/health/ready` probe, graceful shutdown, `docker-compose.prod.yml` + `deploy/Dockerfile.*` + `deploy/Caddyfile` TLS, `scripts/backup-db.sh` / `restore-db.sh`, GitHub Actions CI/CD (`.github/workflows/ci.yml`), [DEPLOYMENT.md](DEPLOYMENT.md), [PRODUCTION_READINESS_AUDIT.md](PRODUCTION_READINESS_AUDIT.md), `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
+
 ---
 
-## 2. Next Move: Phase 8 — Security Hardening, Production Deployment & Release Readiness
+## 2. Next Move: Live Self-Hosting Deployment & External Verification (User-Initiated)
 
-Once approved, Phase 8 can focus on:
-- Production Docker Compose, reverse proxy / TLS, and automated backup guides
-- Additional external connectors and alerting channels
-- Final security audit and CI/CD release pipelines
+All locally achievable milestones (Phases 1–8) are complete. Remaining external steps when ready to go live:
+- Provision a host/domain and configure `.env.production` with live secrets and `https://` URLs
+- Update Google/GitHub OAuth authorized origins & redirect URIs for the production domain
+- Run `docker compose -f docker-compose.prod.yml up -d --build` and schedule `scripts/backup-db.sh`

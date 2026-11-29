@@ -44,13 +44,12 @@
 - [x] 72 / 72 Vitest tests (`15/15` shared, `57/57` API) & 7 / 7 Playwright E2E specs passing
 - [x] Documentation: `docs/WORKFLOW_DOCTOR.md`, `docs/SIMULATION.md`, `docs/ARCHITECTURE.md`
 
-## Phase 8: Security, Testing & Optimization
-- [ ] AES-256-GCM credential encryption, SSRF guard, rate limiting, secret redaction, audit logs
-- [ ] Vitest unit/integration tests & Playwright E2E tests
-
-## Phase 9: Deployment & Documentation
-- [ ] Docker Compose production config, GitHub Actions CI/CD, Vercel & worker deployment configs
-- [ ] Complete documentation suite (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `API.md`, `NODE_DEVELOPMENT.md`, `ROADMAP.md`, `DEPLOYMENT.md`)
+## Phase 8: Security Hardening, Production Deployment & Release Readiness (Completed)
+- [x] Strict production environment validation (`validateEnv`), `/health/ready` DB + Redis readiness probe, and graceful `SIGINT`/`SIGTERM` shutdown (`index.ts`, `worker.ts`)
+- [x] Production `deploy/Dockerfile.api`, `deploy/Dockerfile.web`, `docker-compose.prod.yml`, `deploy/Caddyfile` (TLS + security headers), and `.env.production.example`
+- [x] Automated PostgreSQL backup & restore scripts (`scripts/backup-db.sh`, `scripts/restore-db.sh`)
+- [x] GitHub Actions CI/CD pipeline (`.github/workflows/ci.yml`), issue/PR templates, `docs/DEPLOYMENT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and `docs/PRODUCTION_READINESS_AUDIT.md`
+- [x] Lightweight 8 GB RAM MacBook local dev setup (`docker-compose.yml`, `.env`) preserved untouched
 
 ## Phase 6 — External Integrations & Reliability Upgrades (Completed)
 - [x] Modular integration registry (`INTEGRATION_DEFINITIONS`) & 34 total registered nodes (14 core + 20 integration)

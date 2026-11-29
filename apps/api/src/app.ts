@@ -3,7 +3,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { APP_INFO } from '@flowforge/shared';
+import { prisma } from '@flowforge/database';
 import type { AppEnv } from './config/env.js';
+import { createRedisConnection } from './queue/redis.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { errorHandler } from './middleware/error.js';
 import { createAuthRouter } from './routes/auth.js';
@@ -48,6 +50,37 @@ export function createApp(env: AppEnv): Express {
       version: APP_INFO.version,
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
+    });
+  });
+
+  app.get('/health/ready', async (_req, res) => {
+    const checks: { postgres: 'ok' | 'error'; redis: 'ok' | 'error' } = {
+      postgres: 'error',
+      redis: 'error',
+    };
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      checks.postgres = 'ok';
+    } catch {
+      checks.postgres = 'error';
+    }
+    const redis = createRedisConnection('health', true);
+    try {
+      await redis.connect();
+      const pong = await redis.ping();
+      if (pong === 'PONG') checks.redis = 'ok';
+    } catch {
+      checks.redis = 'error';
+    } finally {
+      await redis.quit().catch(() => {});
+    }
+    const ready = checks.postgres === 'ok' && checks.redis === 'ok';
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'degraded',
+      service: 'flowforge-api',
+      version: APP_INFO.version,
+      checks,
+      timestamp: new Date().toISOString(),
     });
   });
 

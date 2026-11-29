@@ -1,3 +1,4 @@
+import { prisma } from '@flowforge/database';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { closeQueueResources } from './queue/execution-queue.js';
@@ -15,11 +16,21 @@ if (process.env.RUN_WORKER_IN_PROCESS === 'true') {
   startExecutionWorker(env.ENCRYPTION_KEY);
 }
 
+let shuttingDown = false;
 async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[flowforge-api] received ${signal}, shutting down gracefully...`);
-  await stopExecutionWorker();
-  await closeQueueResources();
-  await executionEventBus.close();
+  const forceTimer = setTimeout(() => {
+    console.error('[flowforge-api] graceful shutdown timed out; forcing exit.');
+    process.exit(1);
+  }, 10_000);
+  forceTimer.unref();
+
+  await stopExecutionWorker().catch(() => {});
+  await closeQueueResources().catch(() => {});
+  await executionEventBus.close().catch(() => {});
+  await prisma.$disconnect().catch(() => {});
   server.close(() => {
     process.exit(0);
   });

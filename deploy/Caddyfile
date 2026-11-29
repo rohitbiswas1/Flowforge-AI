@@ -1,0 +1,28 @@
+{
+  email {$ACME_EMAIL:admin@example.com}
+}
+
+{$FLOWFORGE_DOMAIN:localhost} {
+  encode gzip zstd
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  # Backend API & OAuth callbacks
+  handle /api/v1/* {
+    reverse_proxy api:4000
+  }
+
+  handle /health* {
+    reverse_proxy api:4000
+  }
+
+  # Next.js App & BFF Auth routes
+  handle {
+    reverse_proxy web:3000
+  }
+}
