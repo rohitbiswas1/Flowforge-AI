@@ -35,6 +35,19 @@ export interface DoctorCredentialHealth {
   tokenExpiresAt: Date | null;
 }
 
+export interface DoctorSimulationContext {
+  status: 'SUCCESS' | 'FAILED';
+  workflowRevision?: number;
+  validationFailures?: string[];
+  nodeResults?: Array<{
+    nodeId: string;
+    nodeType: string;
+    label: string;
+    status: 'SUCCESS' | 'FAILED' | 'SKIPPED';
+    errorMessage?: string;
+  }>;
+}
+
 const SHEET_RANGE_REGEX = /^([^!]+!)?[A-Z]{1,3}\d*(:[A-Z]{1,3}\d*)?$/i;
 
 function safeEvidence(raw: unknown): string {
@@ -48,8 +61,28 @@ function addFinding(
   seenKeys: Set<string>,
   finding: Omit<DiagnosticFinding, 'id'>,
 ) {
-  const key = `${finding.code}:${finding.affectedNodeId ?? 'graph'}:${finding.rootCause.slice(0, 40)}`;
+  const nodeKey = finding.affectedNodeId ?? 'graph';
+  const isRecordCountCode =
+    finding.code === 'RECORD_COUNT_ASSERTION_MISMATCH' ||
+    finding.code === 'RECORD_COUNT_MIN_VIOLATION' ||
+    finding.code === 'UNEXPECTED_RECORD_COUNT';
+
+  const key = isRecordCountCode
+    ? `record_count:${nodeKey}`
+    : `${finding.code}:${nodeKey}:${finding.rootCause.slice(0, 40)}`;
   if (seenKeys.has(key)) return;
+
+  if (
+    finding.code === 'NODE_RUNTIME_FAILURE' &&
+    findings.some(
+      (f) =>
+        f.affectedNodeId === finding.affectedNodeId &&
+        (f.severity === 'critical' || f.severity === 'error'),
+    )
+  ) {
+    return;
+  }
+
   seenKeys.add(key);
   findings.push({
     id: `diag-${findings.length + 1}-${finding.code.toLowerCase()}`,
@@ -61,12 +94,14 @@ export function diagnoseWorkflow(params: {
   workflowId?: string;
   workflowName?: string;
   workflowDescription?: string | null;
+  workflowRevision?: number;
   graph: WorkflowGraph;
   execution?: DoctorExecutionContext | null;
+  simulation?: DoctorSimulationContext | null;
   credentials?: DoctorCredentialHealth[];
   recentRevisionConflicts?: number;
 }): WorkflowDiagnosticReport {
-  const { graph, execution, credentials = [], recentRevisionConflicts = 0 } = params;
+  const { graph, execution, simulation, credentials = [], recentRevisionConflicts = 0 } = params;
   const findings: DiagnosticFinding[] = [];
   const seen = new Set<string>();
   const nodeMap = new Map<string, WorkflowNode>(graph.nodes.map((n) => [n.id, n]));
@@ -115,6 +150,40 @@ export function diagnoseWorkflow(params: {
         evidence: safeEvidence(node?.config ?? {}),
         recommendedSolution:
           'Align upstream output field paths (e.g. arrayPath / {{input}}) with downstream node expectations.',
+        autoFixAvailable: true,
+      });
+    } else if (
+      issue.code === 'RECORD_COUNT_ASSERTION_MISMATCH' ||
+      issue.code === 'RECORD_COUNT_MIN_VIOLATION' ||
+      issue.code === 'INCOMPATIBLE_ASSERT_BOUNDS'
+    ) {
+      const m =
+        /expects\s+(\d+)\s+records.*generates\s+(\d+)\s+records/i.exec(issue.message) ??
+        /requires at least\s+(\d+)\s+records.*generates\s+(\d+)\s+records/i.exec(issue.message);
+      const expectedCount = m ? Number(m[1]) : undefined;
+      const actualCount = m ? Number(m[2]) : undefined;
+      const recommendation =
+        issue.code === 'RECORD_COUNT_ASSERTION_MISMATCH' &&
+        expectedCount !== undefined &&
+        actualCount !== undefined
+          ? `Change expectedCount on "${node?.label ?? 'Assert Data'}" from ${expectedCount} to ${actualCount} (or adjust the upstream Data Generator recordCount to ${expectedCount}).`
+          : issue.code === 'RECORD_COUNT_MIN_VIOLATION' &&
+              expectedCount !== undefined &&
+              actualCount !== undefined
+            ? `Lower minCount on "${node?.label ?? 'Assert Data'}" to ${actualCount} or increase the upstream Data Generator recordCount to at least ${expectedCount}.`
+            : `Ensure expectedCount is greater than or equal to minCount on "${node?.label ?? 'Assert Data'}".`;
+
+      addFinding(findings, seen, {
+        code: issue.code,
+        severity: 'error',
+        category: 'data',
+        affectedNodeId: node?.id,
+        affectedNodeLabel: node?.label,
+        expectedCount,
+        actualCount,
+        rootCause: issue.message,
+        evidence: safeEvidence(node?.config ?? {}),
+        recommendedSolution: recommendation,
         autoFixAvailable: true,
       });
     } else if (issue.severity === 'error') {
@@ -379,16 +448,24 @@ export function diagnoseWorkflow(params: {
       }
 
       // Unexpected record count / assertion failure
-      if (lowerErr.includes('data assertion failed') || lowerErr.includes('expected exactly')) {
+      if (lowerErr.includes('data assertion failed') || lowerErr.includes('expected exactly') || lowerErr.includes('expected at least')) {
+        const matchNums = errMsg.match(/(\d+)\s+records?,\s+got\s+(\d+)/i);
+        const expectedCount = matchNums ? Number(matchNums[1]) : undefined;
+        const actualCount = matchNums ? Number(matchNums[2]) : undefined;
         addFinding(findings, seen, {
           code: 'UNEXPECTED_RECORD_COUNT',
           severity: 'critical',
           category: 'data',
           affectedNodeId: ne.nodeKey,
           affectedNodeLabel: node?.label ?? ne.nodeKey,
+          expectedCount,
+          actualCount,
           rootCause: `Data validation assertion failed on "${node?.label ?? ne.nodeKey}".`,
           evidence: safeEvidence(errMsg),
-          recommendedSolution: 'Ensure upstream Data Generator / Transform produces the expected record count and required unique fields.',
+          recommendedSolution:
+            expectedCount !== undefined && actualCount !== undefined
+              ? `Change expectedCount on "${node?.label ?? ne.nodeKey}" from ${expectedCount} to ${actualCount} (or update upstream generator to emit ${expectedCount} records).`
+              : 'Ensure upstream Data Generator / Transform produces the expected record count and required unique fields.',
           autoFixAvailable: true,
         });
       }
@@ -428,6 +505,53 @@ export function diagnoseWorkflow(params: {
     }
   }
 
+  // 5. Revision-matched simulation diagnostics (even when no real execution has occurred)
+  const simRevisionMatches =
+    !simulation?.workflowRevision ||
+    !params.workflowRevision ||
+    simulation.workflowRevision === params.workflowRevision;
+
+  if (simulation && simRevisionMatches && simulation.status === 'FAILED') {
+    for (const nr of simulation.nodeResults ?? []) {
+      if (nr.status !== 'FAILED' || !nr.errorMessage) continue;
+      const errMsg = nr.errorMessage;
+      const lower = errMsg.toLowerCase();
+      if (lower.includes('data assertion failed') || lower.includes('expected exactly') || lower.includes('expected at least')) {
+        const matchNums = errMsg.match(/(\d+)\s+records?,\s+got\s+(\d+)/i);
+        const expectedCount = matchNums ? Number(matchNums[1]) : undefined;
+        const actualCount = matchNums ? Number(matchNums[2]) : undefined;
+        addFinding(findings, seen, {
+          code: 'UNEXPECTED_RECORD_COUNT',
+          severity: 'error',
+          category: 'data',
+          affectedNodeId: nr.nodeId,
+          affectedNodeLabel: nr.label,
+          expectedCount,
+          actualCount,
+          rootCause: `Simulation failed on "${nr.label}": ${errMsg}`,
+          evidence: safeEvidence(errMsg),
+          recommendedSolution:
+            expectedCount !== undefined && actualCount !== undefined
+              ? `Change expectedCount on "${nr.label}" from ${expectedCount} to ${actualCount} (or adjust upstream Data Generator recordCount to ${expectedCount}).`
+              : 'Fix the assertion criteria or upstream record generation.',
+          autoFixAvailable: true,
+        });
+      } else {
+        addFinding(findings, seen, {
+          code: 'NODE_RUNTIME_FAILURE',
+          severity: 'error',
+          category: 'runtime',
+          affectedNodeId: nr.nodeId,
+          affectedNodeLabel: nr.label,
+          rootCause: `Simulation failed on "${nr.label}": ${errMsg}`,
+          evidence: safeEvidence(errMsg),
+          recommendedSolution: 'Inspect the node configuration and upstream input in the Simulator.',
+          autoFixAvailable: true,
+        });
+      }
+    }
+  }
+
   const summary = {
     critical: findings.filter((f) => f.severity === 'critical').length,
     error: findings.filter((f) => f.severity === 'error').length,
@@ -447,6 +571,7 @@ export function diagnoseWorkflow(params: {
   return {
     workflowId: params.workflowId,
     executionId: execution?.id,
+    workflowRevision: params.workflowRevision,
     analyzedAt: new Date().toISOString(),
     healthScore,
     status,
@@ -492,6 +617,33 @@ export async function loadDoctorContextFromDb(params: {
         include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
       })
     : null;
+
+  // If no explicit executionId was requested, surface the latest failed execution or
+  // revision-matched failed simulation for this workflow.
+  if (!execution && workflow) {
+    const latestCandidate = await prisma.execution.findFirst({
+      where: {
+        workflowId: workflow.id,
+        workspaceId: params.workspaceId,
+        status: { in: ['FAILED', 'TIMED_OUT'] },
+      },
+      orderBy: { startedAt: 'desc' },
+      include: { nodeExecutions: true },
+    });
+    if (latestCandidate) {
+      const meta = (latestCandidate.metadata ?? {}) as { workflowRevision?: number };
+      const isFreshSimulation =
+        latestCandidate.isSimulation &&
+        (meta.workflowRevision === workflow.revision ||
+          (!meta.workflowRevision && latestCandidate.startedAt >= workflow.updatedAt));
+      const isCurrentVersionFailure =
+        !latestCandidate.isSimulation &&
+        workflow.currentVersionId === latestCandidate.workflowVersionId;
+      if (isFreshSimulation || isCurrentVersionFailure) {
+        execution = latestCandidate;
+      }
+    }
+  }
 
   const recentRevisionConflicts = workflowId
     ? await prisma.auditLog.count({

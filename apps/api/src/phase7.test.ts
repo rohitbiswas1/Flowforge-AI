@@ -397,4 +397,104 @@ describe('Phase 7: Workflow Doctor, Simulation, Data Mapping, Analytics & Privac
     );
     expect(notifRes.status).toBe(200);
   });
+
+  it('detects 199 vs 200 assert_data mismatch statically and from simulation without duplicate findings', () => {
+    const mismatchGraph: WorkflowGraph = {
+      name: '199 vs 200 Mismatch Flow',
+      nodes: [
+        { id: 'n1', type: 'manual_trigger', category: 'trigger', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+        {
+          id: 'n2',
+          type: 'data_generator',
+          category: 'action',
+          label: 'Generate 199',
+          position: { x: 200, y: 0 },
+          config: {
+            recordCount: 199,
+            batchSize: 100,
+            outputKey: 'records',
+            fieldsJson: JSON.stringify([{ name: 'Name', type: 'name', prefix: 'Dev', start: 1 }]),
+          },
+        },
+        {
+          id: 'n3',
+          type: 'assert_data',
+          category: 'logic',
+          label: 'Assert 200',
+          position: { x: 400, y: 0 },
+          config: {
+            arrayPath: 'records',
+            expectedCount: 200,
+            minCount: -1,
+            requiredFields: 'Name',
+            uniqueField: 'Name',
+            failOnViolation: true,
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
+      ],
+    };
+
+    // Static + matching revision simulation -> exactly 1 deduplicated finding on n3
+    const report = diagnoseWorkflow({
+      workflowName: mismatchGraph.name,
+      workflowRevision: 3,
+      graph: mismatchGraph,
+      simulation: {
+        status: 'FAILED',
+        workflowRevision: 3,
+        nodeResults: [
+          {
+            nodeId: 'n3',
+            nodeType: 'assert_data',
+            label: 'Assert 200',
+            status: 'FAILED',
+            errorMessage: 'Data assertion failed: Expected exactly 200 records, got 199.',
+          },
+        ],
+      },
+    });
+
+    expect(report.status).toBe('unhealthy');
+    expect(report.healthScore).toBeLessThan(100);
+    expect(report.summary.error).toBe(1);
+    const n3Findings = report.findings.filter((f) => f.affectedNodeId === 'n3');
+    expect(n3Findings).toHaveLength(1);
+    expect(n3Findings[0]?.expectedCount).toBe(200);
+    expect(n3Findings[0]?.actualCount).toBe(199);
+    expect(n3Findings[0]?.recommendedSolution).toContain('200');
+    expect(n3Findings[0]?.recommendedSolution).toContain('199');
+
+    // Stale simulation from older revision (rev 1) is ignored when diagnosing rev 2 on a healthy graph
+    const healthyGraph: WorkflowGraph = {
+      ...mismatchGraph,
+      nodes: mismatchGraph.nodes.map((n) =>
+        n.id === 'n3' ? { ...n, config: { ...n.config, expectedCount: 199 } } : n,
+      ),
+    };
+    const staleIgnoredReport = diagnoseWorkflow({
+      workflowName: healthyGraph.name,
+      workflowRevision: 2,
+      graph: healthyGraph,
+      simulation: {
+        status: 'FAILED',
+        workflowRevision: 1,
+        nodeResults: [
+          {
+            nodeId: 'n3',
+            nodeType: 'assert_data',
+            label: 'Assert 200',
+            status: 'FAILED',
+            errorMessage: 'Data assertion failed: Expected exactly 200 records, got 199.',
+          },
+        ],
+      },
+    });
+    expect(staleIgnoredReport.status).toBe('healthy');
+    expect(staleIgnoredReport.healthScore).toBe(100);
+    expect(staleIgnoredReport.findings).toHaveLength(0);
+  });
 });

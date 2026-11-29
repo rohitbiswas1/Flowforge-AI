@@ -11,7 +11,11 @@ import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { redactSecrets } from '../engine/redact.js';
 import { recordAuditLog } from '../services/audit.js';
-import { diagnoseWorkflow, loadDoctorContextFromDb } from '../services/workflow-doctor.js';
+import {
+  diagnoseWorkflow,
+  loadDoctorContextFromDb,
+  type DoctorSimulationContext,
+} from '../services/workflow-doctor.js';
 import { explainAndEstimateWorkflow } from '../services/workflow-explainer.js';
 import { repairWorkflowWithAi } from '../ai/workflow-generator.js';
 
@@ -90,8 +94,10 @@ export function createDoctorRouter(
         workflowId: workflow?.id ?? data.workflowId,
         workflowName: workflow?.name ?? graph.name,
         workflowDescription: workflow?.description ?? graph.description,
+        workflowRevision: data.workflowRevision ?? workflow?.revision,
         graph,
         execution,
+        simulation: (data.simulation as DoctorSimulationContext | undefined) ?? null,
         credentials,
         recentRevisionConflicts,
       });
@@ -128,8 +134,10 @@ export function createDoctorRouter(
         workflowId: workflow?.id ?? data.workflowId,
         workflowName: workflow?.name ?? graph.name,
         workflowDescription: workflow?.description ?? graph.description,
+        workflowRevision: data.workflowRevision ?? workflow?.revision,
         graph,
         execution,
+        simulation: (data.simulation as DoctorSimulationContext | undefined) ?? null,
         credentials,
         recentRevisionConflicts,
       });

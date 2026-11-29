@@ -334,6 +334,11 @@ export function DoctorModal({
                     <Badge tone="neutral">{f.category}</Badge>
                   </div>
                   <p className="mt-1.5 text-[var(--text)]">{f.rootCause}</p>
+                  {f.expectedCount !== undefined && f.actualCount !== undefined && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-400">
+                      Expected Count: {f.expectedCount} • Actual Count: {f.actualCount}
+                    </p>
+                  )}
                   <p className="mt-1 font-mono text-[10px] text-[var(--text-muted)]">
                     Evidence: {f.evidence}
                   </p>

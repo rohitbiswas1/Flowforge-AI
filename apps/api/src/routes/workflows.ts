@@ -852,11 +852,14 @@ export function createWorkflowsRouter(
           throw new ApiError(400, 'INVALID_GRAPH', 'Workflow graph is invalid and cannot be simulated.');
         }
 
-        const simulation = await simulateWorkflowDag({
-          graph: parsedGraph.data as WorkflowGraph,
-          sampleInput: data.sampleInput,
-          mockOverrides: data.mockOverrides,
-        });
+        const simulation = {
+          ...(await simulateWorkflowDag({
+            graph: parsedGraph.data as WorkflowGraph,
+            sampleInput: data.sampleInput,
+            mockOverrides: data.mockOverrides,
+          })),
+          workflowRevision: workflow.revision,
+        };
 
         let persistedExecutionId: string | undefined;
         if (data.persistSimulation && workflow.versions[0]) {
@@ -876,6 +879,7 @@ export function createWorkflowsRouter(
               resultJson: simulation.finalOutput as Prisma.InputJsonValue,
               metadata: {
                 isSimulation: true,
+                workflowRevision: workflow.revision,
                 expectedRecordCount: simulation.expectedRecordCount,
                 recordMetrics: { ...simulation.recordMetrics },
                 estimatedDurationMs: simulation.estimatedDurationMs,

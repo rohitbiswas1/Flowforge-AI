@@ -213,6 +213,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [simModalOpen, setSimModalOpen] = React.useState(false);
   const [simLoading, setSimLoading] = React.useState(false);
   const [simResult, setSimResult] = React.useState<SimulationReport | null>(null);
+  const [simResultRevision, setSimResultRevision] = React.useState<number | null>(null);
   const [doctorModalOpen, setDoctorModalOpen] = React.useState(false);
   const [doctorLoading, setDoctorLoading] = React.useState(false);
   const [doctorReport, setDoctorReport] = React.useState<WorkflowDiagnosticReport | null>(null);
@@ -877,6 +878,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       if (res.ok) {
         const body = (await res.json()) as { simulation: SimulationReport };
         setSimResult(body.simulation);
+        setSimResultRevision(revision);
       } else {
         toast('Simulation failed to start.', 'error');
       }
@@ -893,11 +895,18 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     setRepairError(null);
     try {
       const fullGraph = buildFullGraph();
+      const relevantSimulation =
+        simResult && simResultRevision === revision ? simResult : undefined;
       const [diagRes, expRes] = await Promise.all([
         fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/diagnose`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workflowId, graph: fullGraph }),
+          body: JSON.stringify({
+            workflowId,
+            workflowRevision: revision,
+            graph: fullGraph,
+            simulation: relevantSimulation,
+          }),
         }),
         fetch(`/api/backend/workspaces/${activeWorkspaceId}/doctor/explain`, {
           method: 'POST',

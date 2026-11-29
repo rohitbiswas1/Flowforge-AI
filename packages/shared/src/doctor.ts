@@ -22,6 +22,8 @@ export interface DiagnosticFinding {
   category: DiagnosticCategory;
   affectedNodeId?: string;
   affectedNodeLabel?: string;
+  expectedCount?: number;
+  actualCount?: number;
   rootCause: string;
   evidence: string;
   recommendedSolution: string;
@@ -31,6 +33,7 @@ export interface DiagnosticFinding {
 export interface WorkflowDiagnosticReport {
   workflowId?: string;
   executionId?: string;
+  workflowRevision?: number;
   analyzedAt: string;
   healthScore: number; // 0-100
   status: 'healthy' | 'warnings' | 'unhealthy';
@@ -46,13 +49,17 @@ export interface WorkflowDiagnosticReport {
 export const DiagnoseRequestSchema = z.object({
   workflowId: z.string().uuid().optional(),
   executionId: z.string().uuid().optional(),
+  workflowRevision: z.number().int().min(1).optional(),
   graph: z.unknown().optional(),
+  simulation: z.unknown().optional(),
 });
 
 export const DoctorRepairRequestSchema = z.object({
   workflowId: z.string().uuid().optional(),
   executionId: z.string().uuid().optional(),
+  workflowRevision: z.number().int().min(1).optional(),
   graph: z.unknown().optional(),
+  simulation: z.unknown().optional(),
   model: z.string().trim().min(1).max(100).optional(),
   credentialId: z.string().uuid().optional(),
   allowAiWithPrivacyConsent: z.boolean().default(false),

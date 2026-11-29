@@ -325,6 +325,58 @@ export function validateWorkflowGraph(
       }
     }
 
+    if (node.type === 'assert_data') {
+      const cfg = (node.config ?? {}) as {
+        expectedCount?: number;
+        minCount?: number;
+      };
+      const expectedCount = Number(cfg.expectedCount ?? -1);
+      const minCount = Number(cfg.minCount ?? -1);
+
+      if (expectedCount >= 0 && minCount >= 0 && expectedCount < minCount) {
+        issues.push({
+          severity: 'warning',
+          code: 'INCOMPATIBLE_ASSERT_BOUNDS',
+          message: `Node "${node.label}" has expectedCount (${expectedCount}) less than minCount (${minCount}).`,
+          nodeId: node.id,
+        });
+      }
+
+      // Walk upstream (through non-filtering pass-through nodes) to find deterministic data_generator count
+      const visited = new Set<string>();
+      const queue = [...upstreamIds];
+      while (queue.length > 0) {
+        const upId = queue.shift()!;
+        if (visited.has(upId)) continue;
+        visited.add(upId);
+        const upNode = nodeMap.get(upId);
+        if (!upNode) continue;
+        if (upNode.type === 'data_generator') {
+          const genCount = Number((upNode.config as { recordCount?: number })?.recordCount ?? 10);
+          if (expectedCount >= 0 && genCount !== expectedCount) {
+            issues.push({
+              severity: 'warning',
+              code: 'RECORD_COUNT_ASSERTION_MISMATCH',
+              message: `Node "${node.label}" expects ${expectedCount} records, but upstream "${upNode.label}" generates ${genCount} records.`,
+              nodeId: node.id,
+            });
+          }
+          if (minCount >= 0 && genCount < minCount) {
+            issues.push({
+              severity: 'warning',
+              code: 'RECORD_COUNT_MIN_VIOLATION',
+              message: `Node "${node.label}" requires at least ${minCount} records, but upstream "${upNode.label}" generates ${genCount} records.`,
+              nodeId: node.id,
+            });
+          }
+        } else if (upNode.type === 'assert_data' || upNode.type === 'delay') {
+          for (const prevId of incomingByTarget.get(upNode.id) ?? []) {
+            queue.push(prevId);
+          }
+        }
+      }
+    }
+
     if (node.type === 'google_sheets_append_rows' || node.type === 'google_sheets_update_rows') {
       const cfg = (node.config ?? {}) as { valuesJson?: string };
       const valuesRaw = String(cfg.valuesJson ?? '').trim();
