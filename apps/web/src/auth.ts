@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
 import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import Google from 'next-auth/providers/google';
@@ -8,10 +11,41 @@ import { prisma, WorkspaceRole } from '@flowforge/database';
 import { LoginSchema } from '@flowforge/shared';
 import { authConfig } from './auth.config';
 
-export const oauthStatus = {
-  google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
-  github: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
-};
+function ensureWebEnvLoaded(): void {
+  const candidates = [
+    path.resolve(process.cwd(), '.env.local'),
+    path.resolve(process.cwd(), '.env'),
+    path.resolve(process.cwd(), '../../.env.local'),
+    path.resolve(process.cwd(), '../../.env'),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      dotenv.config({ path: candidate, override: false });
+    }
+  }
+}
+
+export function getOAuthCredentials() {
+  ensureWebEnvLoaded();
+  return {
+    googleClientId: (process.env.GOOGLE_CLIENT_ID || process.env.AUTH_GOOGLE_ID || '').trim(),
+    googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || process.env.AUTH_GOOGLE_SECRET || '').trim(),
+    githubClientId: (process.env.GITHUB_CLIENT_ID || process.env.AUTH_GITHUB_ID || '').trim(),
+    githubClientSecret: (process.env.GITHUB_CLIENT_SECRET || process.env.AUTH_GITHUB_SECRET || '').trim(),
+  };
+}
+
+export function getOAuthStatus() {
+  const creds = getOAuthCredentials();
+  return {
+    google: Boolean(creds.googleClientId && creds.googleClientSecret),
+    github: Boolean(creds.githubClientId && creds.githubClientSecret),
+  };
+}
+
+export const oauthStatus = getOAuthStatus();
+const oauthCreds = getOAuthCredentials();
 
 const providers = [
   Credentials({
@@ -43,16 +77,16 @@ const providers = [
   ...(oauthStatus.google
     ? [
         Google({
-          clientId: process.env.GOOGLE_CLIENT_ID!,
-          clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+          clientId: oauthCreds.googleClientId,
+          clientSecret: oauthCreds.googleClientSecret,
         }),
       ]
     : []),
   ...(oauthStatus.github
     ? [
         GitHub({
-          clientId: process.env.GITHUB_CLIENT_ID!,
-          clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+          clientId: oauthCreds.githubClientId,
+          clientSecret: oauthCreds.githubClientSecret,
           // @auth/core bundled under next-auth@5.0.0-beta.25 omits GitHub's RFC 9207 issuer;
           // GitHub returns ?iss=https://github.com/login/oauth on callback, so set it explicitly.
           issuer: 'https://github.com/login/oauth',

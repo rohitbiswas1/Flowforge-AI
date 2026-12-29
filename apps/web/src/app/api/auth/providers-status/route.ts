@@ -1,6 +1,15 @@
 import { NextResponse } from 'next/server';
-import { oauthStatus } from '@/auth';
+import { getOAuthStatus } from '@/auth';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  return NextResponse.json({ providers: oauthStatus });
+  return NextResponse.json(
+    { providers: getOAuthStatus() },
+    {
+      headers: {
+        'Cache-Control': 'no-store, must-revalidate',
+      },
+    },
+  );
 }
