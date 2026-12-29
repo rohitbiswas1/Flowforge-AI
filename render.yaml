@@ -13,7 +13,6 @@ services:
     plan: free
     dockerfilePath: ./deploy/Dockerfile.api
     dockerContext: .
-    dockerCommand: sh -c "npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma && node apps/api/dist/index.js"
     healthCheckPath: /health
     autoDeployTrigger: commit
     envVars:
@@ -24,7 +23,7 @@ services:
       - key: RUN_WORKER_IN_PROCESS
         value: "true"
       - key: API_URL
-        value: https://flowforge-api.onrender.com
+        value: https://flowforge-api-fsf5.onrender.com
       - key: APP_URL
         value: https://flowforge-ai-fawn.vercel.app
       - key: NEXT_PUBLIC_APP_URL
