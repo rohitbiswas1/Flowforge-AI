@@ -42,6 +42,12 @@ export interface AiProposal {
     addedEdges: number;
     removedEdges: number;
   };
+  selfHealing?: {
+    healed: boolean;
+    fixCount: number;
+    summary: string;
+    fixes: Array<{ description: string }>;
+  };
   meta: {
     model: string;
     latencyMs: number;
@@ -193,8 +199,8 @@ export function AiWorkflowModal({
       <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1">
         {statusInfo && !statusInfo.configured && (
           <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-300">
-            Gemini API key is not configured. Add a Gemini credential in Credentials or set{' '}
-            <code>GEMINI_API_KEY</code> on the server.
+            Gemini API key is not configured. Add a free Gemini credential in Credentials or set{' '}
+            <code>GEMINI_DEFAULT_API_KEY</code> on the server.
           </div>
         )}
 
@@ -247,7 +253,7 @@ export function AiWorkflowModal({
                 onChange={(e) => setModel(e.target.value)}
                 className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
               >
-                {(statusInfo?.suggestedModels ?? ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']).map((m) => (
+                {(statusInfo?.suggestedModels ?? ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']).map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -255,10 +261,10 @@ export function AiWorkflowModal({
               </select>
             </div>
 
-            {statusInfo && statusInfo.workspaceGeminiCredentials.length > 0 && (
+            {statusInfo && (
               <div>
                 <label htmlFor="ai-cred-select" className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  Workspace Credential
+                  Gemini Key
                 </label>
                 <select
                   id="ai-cred-select"
@@ -266,7 +272,10 @@ export function AiWorkflowModal({
                   onChange={(e) => setCredentialId(e.target.value)}
                   className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
                 >
-                  <option value="">Default (Server / First Key)</option>
+                  {statusInfo.serverKeyConfigured && <option value="">Default (Server)</option>}
+                  {!statusInfo.serverKeyConfigured && statusInfo.workspaceGeminiCredentials.length === 0 && (
+                    <option value="">No key configured</option>
+                  )}
                   {statusInfo.workspaceGeminiCredentials.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} ({c.maskedPreview})
@@ -278,8 +287,23 @@ export function AiWorkflowModal({
           </div>
 
           {error && (
-            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
-              {error}
+            <div className="space-y-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
+              <p>{error}</p>
+              {error.toLowerCase().includes('daily free ai limit') && (
+                <div className="flex flex-wrap gap-3 text-[11px]">
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-violet-300 underline"
+                  >
+                    Get free Gemini key at Google AI Studio →
+                  </a>
+                  <a href="/credentials?provider=gemini" className="font-medium text-violet-300 underline">
+                    Add key in Credentials →
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
@@ -308,6 +332,12 @@ export function AiWorkflowModal({
         {/* Proposal Preview */}
         {proposal && (
           <div className="space-y-3 border-t border-[var(--border)] pt-3">
+            {proposal.selfHealing?.healed && (
+              <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{proposal.selfHealing.summary}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-semibold">{proposal.graph.name}</p>

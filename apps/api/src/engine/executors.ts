@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { callGeminiWithRetryAndFallback } from '../ai/gemini-client.js';
 import {
   AiTextProcessorConfigSchema,
   AssertDataConfigSchema,
@@ -414,13 +414,19 @@ const jsonParserExecutor: NodeExecutor = async ({ node, input }) => {
 
 const aiTextProcessorExecutor: NodeExecutor = async ({ node, input, context }) => {
   const cfg = AiTextProcessorConfigSchema.parse(node.config ?? {});
-  if (!node.credentialId) {
+  let apiKey = '';
+
+  if (context.resolveGeminiKey) {
+    const resolved = await context.resolveGeminiKey(node.credentialId);
+    apiKey = resolved.apiKey;
+  } else if (node.credentialId) {
+    apiKey = await context.getCredential(node.credentialId);
+  } else {
     throw new PermanentNodeError(
-      'AI Text Processor requires a configured workspace Gemini credential.',
+      'AI Text Processor requires a configured Gemini credential.',
     );
   }
 
-  const apiKey = await context.getCredential(node.credentialId);
   if (!apiKey) {
     throw new PermanentNodeError('Configured Gemini credential could not be resolved.');
   }
@@ -430,27 +436,32 @@ const aiTextProcessorExecutor: NodeExecutor = async ({ node, input, context }) =
   const inputContext =
     typeof input === 'string' ? input : JSON.stringify(truncatePayload(input, 16000));
 
-  const ai = new GoogleGenAI({ apiKey });
-  const response = await ai.models.generateContent({
-    model: cfg.model,
-    contents: `${renderedPrompt}\n\nInput Data:\n${inputContext}`,
-    config: {
+  let aiResult;
+  try {
+    aiResult = await callGeminiWithRetryAndFallback({
+      apiKey,
+      model: cfg.model,
+      contents: `${renderedPrompt}\n\nInput Data:\n${inputContext}`,
       temperature: cfg.temperature,
       maxOutputTokens: cfg.maxOutputTokens,
-    },
-  });
+      verifyModel: false,
+      throwOnMaxTokens: false,
+    });
+  } catch (err) {
+    const msg = String(redactSecrets((err as Error)?.message ?? 'Gemini request failed.', [apiKey]));
+    throw new PermanentNodeError(msg);
+  }
 
-  const finishReason = response.candidates?.[0]?.finishReason ?? null;
-  if (finishReason === 'MAX_TOKENS') {
+  if (aiResult.finishReason === 'MAX_TOKENS') {
     context.log('warn', 'AI Text Processor output was truncated (finishReason: MAX_TOKENS).');
   }
 
   return {
     output: {
-      text: response.text ?? '',
-      model: cfg.model,
-      finishReason,
-      usageMetadata: response.usageMetadata ?? null,
+      text: aiResult.text,
+      model: aiResult.model,
+      finishReason: aiResult.finishReason ?? null,
+      usageMetadata: aiResult.usage ?? null,
     },
     activeOutputPorts: ['out'],
   };

@@ -26,6 +26,7 @@ export interface DagRunOptions {
   limits?: Partial<ExecutionLimits>;
   signal?: AbortSignal;
   getCredential?: (credentialId: string) => Promise<string>;
+  resolveGeminiKey?: (credentialId?: string) => Promise<{ apiKey: string; source: 'user' | 'default_server' }>;
   onEvent?: (event: ExecutionEvent) => void | Promise<void>;
   onNodePersist?: (record: {
     nodeKey: string;
@@ -282,6 +283,13 @@ export async function executeWorkflowDag(options: DagRunOptions): Promise<DagRun
                   limits,
                   nodeOutputs,
                   getCredential,
+                  resolveGeminiKey: options.resolveGeminiKey
+                    ? async (credentialId?: string) => {
+                        const res = await options.resolveGeminiKey!(credentialId);
+                        if (res.apiKey) secretValues.push(res.apiKey);
+                        return res;
+                      }
+                    : undefined,
                   log: (level, message) => {
                     logs.push({
                       level,

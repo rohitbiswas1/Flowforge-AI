@@ -18,6 +18,7 @@ import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { syncWorkflowSchedules } from '../queue/scheduler.js';
 import { recordAuditLog } from '../services/audit.js';
+import { selfHealWorkflow } from '../services/self-healer.js';
 import { hashWebhookSecret } from './webhooks.js';
 
 function mapNodeCategory(cat: string): NodeCategory {
@@ -376,29 +377,50 @@ export function createWorkflowsRouter(
           throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
         }
 
+        const isAutosave = Boolean((req.body as { autosave?: boolean })?.autosave);
         if (existing.revision !== data.revision) {
-          await recordAuditLog({
-            workspaceId,
-            userId: req.authUser!.id,
-            action: 'workflow.revision_conflict',
-            resourceType: 'workflow',
-            resourceId: existing.id,
-            details: { clientRevision: data.revision, serverRevision: existing.revision },
-            ipAddress: req.ip,
-          });
-          throw new ApiError(
-            409,
-            'REVISION_CONFLICT',
-            'Workflow was modified in another session. Please reload the latest draft.',
-            { serverRevision: existing.revision },
-          );
+          let isDifferentUserConflict = !isAutosave;
+          if (isAutosave) {
+            const lastSave = await prisma.auditLog.findFirst({
+              where: {
+                workspaceId,
+                resourceType: 'workflow',
+                resourceId: existing.id,
+                action: { in: ['workflow.draft_saved', 'workflow.self_healed'] },
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { userId: true },
+            });
+            isDifferentUserConflict = Boolean(lastSave?.userId && lastSave.userId !== req.authUser!.id);
+          }
+
+          if (isDifferentUserConflict) {
+            await recordAuditLog({
+              workspaceId,
+              userId: req.authUser!.id,
+              action: 'workflow.revision_conflict',
+              resourceType: 'workflow',
+              resourceId: existing.id,
+              details: { clientRevision: data.revision, serverRevision: existing.revision },
+              ipAddress: req.ip,
+            });
+            throw new ApiError(
+              409,
+              'REVISION_CONFLICT',
+              'Workflow was modified in another session. Please reload the latest draft.',
+              { serverRevision: existing.revision, multiUserConflict: isAutosave },
+            );
+          }
         }
 
-        // Structural graph validation (allow drafts with warnings, reject structural errors like cycles/invalid types)
-        const validation = validateWorkflowGraph(
-          data.draftGraphJson.nodes,
-          data.draftGraphJson.edges,
-        );
+        // Self-heal and re-validate structural/configuration issues before saving
+        const healed = selfHealWorkflow({
+          name: data.name ?? existing.name,
+          description: data.description ?? existing.description ?? undefined,
+          nodes: data.draftGraphJson.nodes as WorkflowNode[],
+          edges: data.draftGraphJson.edges as WorkflowEdge[],
+        });
+        const validation = healed.validation;
         if (!validation.valid) {
           const firstErr = validation.issues.find((i) => i.severity === 'error');
           throw new ApiError(
@@ -408,9 +430,14 @@ export function createWorkflowsRouter(
             { issues: validation.issues },
           );
         }
+        const healedDraftGraph = {
+          ...data.draftGraphJson,
+          nodes: healed.graph.nodes,
+          edges: healed.graph.edges,
+        };
 
         // Verify any referenced credentialIds belong to this workspace
-        const credIds = data.draftGraphJson.nodes
+        const credIds = healedDraftGraph.nodes
           .map((n) => n.credentialId)
           .filter((id): id is string => Boolean(id));
         if (credIds.length > 0) {
@@ -432,7 +459,7 @@ export function createWorkflowsRouter(
             ...(data.name !== undefined ? { name: data.name } : {}),
             ...(data.description !== undefined ? { description: data.description } : {}),
             ...(data.privacyMode !== undefined ? { privacyMode: data.privacyMode } : {}),
-            draftGraphJson: data.draftGraphJson as object,
+            draftGraphJson: healedDraftGraph as object,
             ...(data.viewportJson !== undefined ? { viewportJson: data.viewportJson as object } : {}),
             revision: { increment: 1 },
           },
@@ -447,7 +474,26 @@ export function createWorkflowsRouter(
           },
         });
 
-        res.json({ workflow: updated, validation });
+        await recordAuditLog({
+          workspaceId,
+          userId: req.authUser!.id,
+          action: 'workflow.draft_saved',
+          resourceType: 'workflow',
+          resourceId: existing.id,
+          details: { revision: updated.revision, autosave: isAutosave },
+          ipAddress: req.ip,
+        });
+
+        res.json({
+          workflow: updated,
+          validation,
+          selfHealing: {
+            healed: healed.healed,
+            fixCount: healed.fixCount,
+            summary: healed.summary,
+            fixes: healed.fixes,
+          },
+        });
       } catch (err) {
         next(err);
       }
@@ -640,13 +686,20 @@ export function createWorkflowsRouter(
           throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
         }
 
-        const graph = (workflow.draftGraphJson ?? workflow.versions[0]?.graphJson) as {
+        const rawGraph = (workflow.draftGraphJson ?? workflow.versions[0]?.graphJson) as {
           nodes?: WorkflowNode[];
           edges?: WorkflowEdge[];
         } | null;
-        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-        const edges = Array.isArray(graph?.edges) ? graph.edges : [];
-        const validation = validateWorkflowGraph(nodes, edges);
+        const rawNodes = Array.isArray(rawGraph?.nodes) ? rawGraph.nodes : [];
+        const rawEdges = Array.isArray(rawGraph?.edges) ? rawGraph.edges : [];
+        const healed = selfHealWorkflow({
+          name: workflow.name,
+          nodes: rawNodes,
+          edges: rawEdges,
+        });
+        const nodes = healed.graph.nodes;
+        const edges = healed.graph.edges;
+        const validation = healed.validation;
 
         if (!validation.executionReady) {
           throw new ApiError(
@@ -659,7 +712,15 @@ export function createWorkflowsRouter(
 
         const updated = await prisma.workflow.update({
           where: { id: workflow.id },
-          data: { status: WorkflowStatus.ACTIVE },
+          data: {
+            status: WorkflowStatus.ACTIVE,
+            ...(healed.healed
+              ? {
+                  draftGraphJson: { ...(rawGraph ?? {}), nodes, edges } as object,
+                  revision: { increment: 1 },
+                }
+              : {}),
+          },
         });
 
         await syncWorkflowSchedules(workflow.id, workspaceId, nodes, true);
@@ -828,6 +889,65 @@ export function createWorkflowsRouter(
     },
   );
 
+  // Validate & auto-heal a workflow graph on demand
+  router.post(
+    '/:workflowId/validate',
+    requireWorkspaceRole(WorkspaceRole.VIEWER),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workflowId = req.params.workflowId as string;
+
+        const workflow = await prisma.workflow.findFirst({
+          where: { id: workflowId, workspaceId },
+          include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+        });
+        if (!workflow) {
+          throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+        }
+
+        const rawGraph = (req.body?.graph ??
+          workflow.draftGraphJson ??
+          workflow.versions[0]?.graphJson) as WorkflowGraph | null;
+        const nodes = Array.isArray(rawGraph?.nodes) ? rawGraph.nodes : [];
+        const edges = Array.isArray(rawGraph?.edges) ? rawGraph.edges : [];
+
+        const healed = selfHealWorkflow({
+          name: rawGraph?.name ?? workflow.name,
+          description: rawGraph?.description ?? workflow.description ?? undefined,
+          nodes,
+          edges,
+        });
+
+        if (healed.healed && !req.body?.graph) {
+          await prisma.workflow.update({
+            where: { id: workflow.id },
+            data: {
+              draftGraphJson: healed.graph as object,
+              revision: { increment: 1 },
+            },
+          });
+        }
+
+        res.json({
+          valid: healed.validation.valid,
+          executionReady: healed.validation.executionReady,
+          issues: healed.validation.issues,
+          stats: healed.validation.stats,
+          graph: healed.graph,
+          selfHealing: {
+            healed: healed.healed,
+            fixCount: healed.fixCount,
+            summary: healed.summary,
+            fixes: healed.fixes,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // Safe dry-run simulation (no external side effects)
   router.post(
     '/:workflowId/simulate',
@@ -860,6 +980,18 @@ export function createWorkflowsRouter(
           })),
           workflowRevision: workflow.revision,
         };
+
+        if (simulation.selfHealing?.healed && !data.graph) {
+          const updatedWf = await prisma.workflow.update({
+            where: { id: workflow.id },
+            data: {
+              draftGraphJson: simulation.selfHealing.graph as object,
+              revision: { increment: 1 },
+            },
+            select: { revision: true },
+          });
+          simulation.workflowRevision = updatedWf.revision;
+        }
 
         let persistedExecutionId: string | undefined;
         if (data.persistSimulation && workflow.versions[0]) {

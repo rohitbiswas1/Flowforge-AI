@@ -255,6 +255,12 @@ export default function LandingPage() {
             <Link href="/docs" className="hover:text-[var(--text)]">
               Documentation
             </Link>
+            <Link href="/privacy" className="hover:text-[var(--text)]">
+              Privacy
+            </Link>
+            <Link href="/terms" className="hover:text-[var(--text)]">
+              Terms
+            </Link>
             <Link href="/login" className="hover:text-[var(--text)]">
               Log in
             </Link>

@@ -12,7 +12,10 @@ const EnvSchema = z
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     API_PORT: z.coerce.number().int().positive().default(4000),
     API_URL: z.string().default('http://localhost:4000'),
-    CORS_ORIGIN: z.string().default('http://localhost:3000'),
+    APP_URL: z.string().optional(),
+    NEXT_PUBLIC_APP_URL: z.string().optional(),
+    AUTH_URL: z.string().optional(),
+    CORS_ORIGIN: z.string().default('http://localhost:3002'),
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
     DATABASE_URL: z.string().min(1).optional(),
     REDIS_URL: z.string().min(1).optional(),
@@ -23,6 +26,7 @@ const EnvSchema = z
       .default(DEV_ENCRYPTION_KEY),
     ALLOW_INSECURE_LOCAL_PROD: z.enum(['true', 'false']).optional(),
     GEMINI_API_KEY: z.string().optional(),
+    GEMINI_DEFAULT_API_KEY: z.string().optional(),
     GEMINI_DEFAULT_MODEL: z.string().default('gemini-3.5-flash-lite'),
     AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(60000),
     AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(8192).default(4096),
@@ -81,6 +85,18 @@ const EnvSchema = z
   });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
+
+export function getAppBaseUrl(
+  env: Pick<AppEnv, 'APP_URL' | 'NEXT_PUBLIC_APP_URL' | 'AUTH_URL' | 'CORS_ORIGIN'>,
+): string {
+  const raw =
+    env.APP_URL?.trim() ||
+    env.NEXT_PUBLIC_APP_URL?.trim() ||
+    env.AUTH_URL?.trim() ||
+    env.CORS_ORIGIN?.trim() ||
+    'http://localhost:3002';
+  return raw.replace(/\/+$/, '');
+}
 
 export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv {
   return EnvSchema.parse(rawEnv);

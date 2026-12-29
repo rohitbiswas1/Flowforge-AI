@@ -7,7 +7,16 @@ import {
   prisma,
 } from '@flowforge/database';
 import type { WorkflowEdge, WorkflowNode } from '@flowforge/shared';
+import { loadEnv } from '../config/env.js';
 import { executeWorkflowDag } from '../engine/dag-runner.js';
+import {
+  consumeDefaultAiQuota,
+  resolveGeminiCredentialForUser,
+} from '../services/default-ai-quota.js';
+import {
+  detectZeroRowSilentFailure,
+  diagnoseAndRepairRuntimeExecution,
+} from '../services/self-healer.js';
 import { executionEventBus } from './events.js';
 import {
   CANCEL_CHANNEL,
@@ -59,69 +68,182 @@ export async function processExecutionById(
       : undefined;
 
   try {
-    const result = await executeWorkflowDag({
-      executionId: execution.id,
-      workflowId: execution.workflowId,
-      workspaceId: execution.workspaceId,
-      triggerType: execution.triggerType,
-      nodes: graph.nodes ?? [],
-      edges: graph.edges ?? [],
-      initialInput,
-      signal: controller.signal,
-      getCredential: async (credentialId) => {
-        const cred = await prisma.credential.findFirst({
-          where: { id: credentialId, workspaceId: execution.workspaceId },
-        });
-        if (!cred) {
-          throw new Error('Referenced credential not found in this workspace.');
-        }
-        return decryptSecret(
-          {
-            encryptedData: cred.encryptedData,
-            iv: cred.iv,
-            authTag: cred.authTag,
-          },
-          encryptionKey,
-        );
-      },
-      onEvent: async (event) => {
-        await executionEventBus.publish(event);
-      },
-      onNodePersist: async (record) => {
-        await prisma.nodeExecution.upsert({
-          where: {
-            executionId_nodeKey: {
+    const runAttempt = async (nodesToRun: WorkflowNode[], edgesToRun: WorkflowEdge[]) => {
+      const runtimeEnv = loadEnv();
+      const actingUserId = execution.triggeredById ?? execution.workflowVersion.createdById;
+
+      return executeWorkflowDag({
+        executionId: execution.id,
+        workflowId: execution.workflowId,
+        workspaceId: execution.workspaceId,
+        triggerType: execution.triggerType,
+        nodes: nodesToRun,
+        edges: edgesToRun,
+        initialInput,
+        signal: controller.signal,
+        resolveGeminiKey: async (credentialId?: string) => {
+          const resolved = await resolveGeminiCredentialForUser({
+            workspaceId: execution.workspaceId,
+            credentialId,
+            env: {
+              ENCRYPTION_KEY: encryptionKey,
+              GEMINI_DEFAULT_API_KEY: runtimeEnv.GEMINI_DEFAULT_API_KEY,
+            },
+          });
+          if (resolved.source === 'default_server') {
+            await consumeDefaultAiQuota({
+              userId: actingUserId,
+              kind: 'node_run',
+            });
+          }
+          return { apiKey: resolved.apiKey, source: resolved.source };
+        },
+        getCredential: async (credentialId) => {
+          const cred = await prisma.credential.findFirst({
+            where: { id: credentialId, workspaceId: execution.workspaceId },
+          });
+          if (!cred) {
+            throw new Error('Referenced credential not found in this workspace.');
+          }
+          return decryptSecret(
+            {
+              encryptedData: cred.encryptedData,
+              iv: cred.iv,
+              authTag: cred.authTag,
+            },
+            encryptionKey,
+          );
+        },
+        onEvent: async (event) => {
+          await executionEventBus.publish(event);
+        },
+        onNodePersist: async (record) => {
+          await prisma.nodeExecution.upsert({
+            where: {
+              executionId_nodeKey: {
+                executionId: execution.id,
+                nodeKey: record.nodeKey,
+              },
+            },
+            update: {
+              status: record.status as NodeExecutionStatus,
+              attempt: record.attempt,
+              finishedAt: record.finishedAt ?? null,
+              durationMs: record.durationMs ?? null,
+              inputJson: (record.inputJson ?? undefined) as object | undefined,
+              outputJson: (record.outputJson ?? undefined) as object | undefined,
+              errorJson: (record.errorJson ?? undefined) as object | undefined,
+              logsJson: (record.logsJson ?? undefined) as object | undefined,
+            },
+            create: {
               executionId: execution.id,
               nodeKey: record.nodeKey,
+              nodeType: record.nodeType,
+              status: record.status as NodeExecutionStatus,
+              attempt: record.attempt,
+              startedAt: record.startedAt,
+              finishedAt: record.finishedAt ?? null,
+              durationMs: record.durationMs ?? null,
+              inputJson: (record.inputJson ?? undefined) as object | undefined,
+              outputJson: (record.outputJson ?? undefined) as object | undefined,
+              errorJson: (record.errorJson ?? undefined) as object | undefined,
+              logsJson: (record.logsJson ?? undefined) as object | undefined,
             },
-          },
-          update: {
-            status: record.status as NodeExecutionStatus,
-            attempt: record.attempt,
-            finishedAt: record.finishedAt ?? null,
-            durationMs: record.durationMs ?? null,
-            inputJson: (record.inputJson ?? undefined) as object | undefined,
-            outputJson: (record.outputJson ?? undefined) as object | undefined,
-            errorJson: (record.errorJson ?? undefined) as object | undefined,
-            logsJson: (record.logsJson ?? undefined) as object | undefined,
-          },
-          create: {
-            executionId: execution.id,
-            nodeKey: record.nodeKey,
-            nodeType: record.nodeType,
-            status: record.status as NodeExecutionStatus,
-            attempt: record.attempt,
-            startedAt: record.startedAt,
-            finishedAt: record.finishedAt ?? null,
-            durationMs: record.durationMs ?? null,
-            inputJson: (record.inputJson ?? undefined) as object | undefined,
-            outputJson: (record.outputJson ?? undefined) as object | undefined,
-            errorJson: (record.errorJson ?? undefined) as object | undefined,
-            logsJson: (record.logsJson ?? undefined) as object | undefined,
+          });
+        },
+      });
+    };
+
+    let activeNodes = graph.nodes ?? [];
+    let activeEdges = graph.edges ?? [];
+    let result = await runAttempt(activeNodes, activeEdges);
+    let runtimeSelfHealing: Record<string, unknown> | undefined;
+
+    const diag = diagnoseAndRepairRuntimeExecution({
+      graph: { name: 'Workflow', nodes: activeNodes, edges: activeEdges },
+      status: result.status,
+      errorMessage: result.errorMessage,
+      nodeResults: result.results,
+    });
+
+    if (diag.isAuthFailure && diag.authErrorMessage) {
+      result = {
+        ...result,
+        status: 'FAILED',
+        errorMessage: diag.authErrorMessage,
+      };
+    } else if (diag.shouldRetry) {
+      activeNodes = diag.healed.graph.nodes;
+      activeEdges = diag.healed.graph.edges;
+      runtimeSelfHealing = {
+        healed: true,
+        fixCount: diag.healed.fixCount,
+        summary: diag.healed.summary,
+        fixes: diag.healed.fixes,
+      };
+
+      try {
+        const nextVerNum = execution.workflowVersion.version + 1;
+        const repairedGraphPayload = {
+          name: 'Auto-repaired workflow',
+          nodes: activeNodes,
+          edges: activeEdges,
+        };
+        const newVer = await prisma.workflowVersion.create({
+          data: {
+            workflowId: execution.workflowId,
+            version: nextVerNum,
+            changelog: `Runtime self-heal: ${diag.healed.summary}`,
+            createdById: execution.triggeredById ?? execution.workflowVersion.createdById,
+            graphJson: repairedGraphPayload as object,
           },
         });
-      },
-    });
+        await prisma.workflow.update({
+          where: { id: execution.workflowId },
+          data: {
+            draftGraphJson: repairedGraphPayload as object,
+            currentVersionId: newVer.id,
+            revision: { increment: 1 },
+          },
+        });
+      } catch {
+        // Non-fatal if snapshot persistence fails; still retry execution
+      }
+
+      result = await runAttempt(activeNodes, activeEdges);
+      const retryDiag = diagnoseAndRepairRuntimeExecution({
+        graph: { name: 'Workflow', nodes: activeNodes, edges: activeEdges },
+        status: result.status,
+        errorMessage: result.errorMessage,
+        nodeResults: result.results,
+      });
+      if (retryDiag.isAuthFailure && retryDiag.authErrorMessage) {
+        result = {
+          ...result,
+          status: 'FAILED',
+          errorMessage: retryDiag.authErrorMessage,
+        };
+      }
+    }
+
+    if (result.status === 'SUCCESS') {
+      const zeroCheck = detectZeroRowSilentFailure(
+        { name: 'Workflow', nodes: activeNodes, edges: activeEdges },
+        result.results,
+      );
+      if (zeroCheck.failed) {
+        result = {
+          ...result,
+          status: 'FAILED',
+          errorMessage: `Workflow produced 0 written rows in "${zeroCheck.appendNodeLabel ?? 'Google Sheets'}" despite ${zeroCheck.upstreamCount} upstream record(s).`,
+        };
+      }
+    }
+
+    const existingMeta =
+      execution.metadata && typeof execution.metadata === 'object'
+        ? (execution.metadata as Record<string, unknown>)
+        : {};
 
     await prisma.execution.update({
       where: { id: execution.id },
@@ -131,6 +253,14 @@ export async function processExecutionById(
         durationMs: result.durationMs,
         errorMessage: result.errorMessage ?? null,
         resultJson: result.results as object,
+        ...(runtimeSelfHealing
+          ? {
+              metadata: {
+                ...existingMeta,
+                selfHealing: runtimeSelfHealing,
+              } as object,
+            }
+          : {}),
       },
     });
 

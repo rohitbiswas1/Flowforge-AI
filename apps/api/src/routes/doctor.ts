@@ -1,5 +1,5 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import { decryptSecret, prisma, WorkspaceRole } from '@flowforge/database';
+import { prisma, WorkspaceRole } from '@flowforge/database';
 import {
   DiagnoseRequestSchema,
   DoctorRepairRequestSchema,
@@ -12,12 +12,17 @@ import { ApiError } from '../middleware/error.js';
 import { redactSecrets } from '../engine/redact.js';
 import { recordAuditLog } from '../services/audit.js';
 import {
+  consumeDefaultAiQuota,
+  resolveGeminiCredentialForUser,
+} from '../services/default-ai-quota.js';
+import {
   diagnoseWorkflow,
   loadDoctorContextFromDb,
   type DoctorSimulationContext,
 } from '../services/workflow-doctor.js';
 import { explainAndEstimateWorkflow } from '../services/workflow-explainer.js';
 import { repairWorkflowWithAi } from '../ai/workflow-generator.js';
+import { selfHealWorkflow } from '../services/self-healer.js';
 
 export function createDoctorRouter(
   env: AppEnv,
@@ -25,39 +30,6 @@ export function createDoctorRouter(
 ) {
   const router = Router({ mergeParams: true });
   router.use(requireAuth);
-
-  async function resolveGeminiKey(workspaceId: string, credentialId?: string): Promise<string> {
-    if (credentialId) {
-      const cred = await prisma.credential.findFirst({
-        where: { id: credentialId, workspaceId, provider: 'gemini' },
-      });
-      if (!cred) {
-        throw new ApiError(403, 'INVALID_CREDENTIAL_REFERENCE', 'Gemini credential not found in this workspace.');
-      }
-      return decryptSecret(
-        { encryptedData: cred.encryptedData, iv: cred.iv, authTag: cred.authTag },
-        env.ENCRYPTION_KEY,
-      );
-    }
-    if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 0) {
-      return env.GEMINI_API_KEY.trim();
-    }
-    const wsCred = await prisma.credential.findFirst({
-      where: { workspaceId, provider: 'gemini' },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (wsCred) {
-      return decryptSecret(
-        { encryptedData: wsCred.encryptedData, iv: wsCred.iv, authTag: wsCred.authTag },
-        env.ENCRYPTION_KEY,
-      );
-    }
-    throw new ApiError(
-      400,
-      'GEMINI_NOT_CONFIGURED',
-      'Gemini API key is not configured. Set GEMINI_API_KEY or add a Gemini credential.',
-    );
-  }
 
   function extractGraph(
     rawGraph: unknown,
@@ -153,13 +125,48 @@ export function createDoctorRouter(
         }
       }
 
-      const apiKey = await resolveGeminiKey(workspaceId, data.credentialId);
+      const deterministicHeal = selfHealWorkflow(graph);
+
+      // Keep an undo/version snapshot before auto-repair when a workflow exists in DB
+      let undoVersionId: string | undefined;
+      if (workflow) {
+        const latestVer = await prisma.workflowVersion.findFirst({
+          where: { workflowId: workflow.id },
+          orderBy: { version: 'desc' },
+          select: { id: true, version: true, graphJson: true },
+        });
+        const currentStr = JSON.stringify(graph);
+        const latestStr = latestVer ? JSON.stringify(latestVer.graphJson) : '';
+        if (!latestVer || latestStr !== currentStr) {
+          const snap = await prisma.workflowVersion.create({
+            data: {
+              workflowId: workflow.id,
+              version: (latestVer?.version ?? 0) + 1,
+              changelog: 'Pre-repair snapshot (undo)',
+              createdById: req.authUser!.id,
+              graphJson: graph as object,
+            },
+          });
+          undoVersionId = snap.id;
+        } else {
+          undoVersionId = latestVer.id;
+        }
+      }
+
+      const resolvedCred = await resolveGeminiCredentialForUser({
+        workspaceId,
+        credentialId: data.credentialId,
+        env,
+      });
+      if (resolvedCred.source === 'default_server') {
+        await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
+      }
       const proposal = await repairWorkflowWithAi({
-        currentGraph: graph,
+        currentGraph: deterministicHeal.graph,
         findings: report.findings,
         redactedLogs,
         model: data.model || env.GEMINI_DEFAULT_MODEL,
-        apiKey,
+        apiKey: resolvedCred.apiKey,
         timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
         maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
       });
@@ -173,13 +180,25 @@ export function createDoctorRouter(
         details: redactSecrets({
           executionId: execution?.id,
           findingCount: report.findings.length,
+          undoVersionId,
           model: proposal.meta.model,
           diff: proposal.diff,
         }) as object,
         ipAddress: req.ip,
       });
 
-      res.json({ report, proposal, requiresApproval: true });
+      res.json({
+        report,
+        proposal,
+        undoVersionId,
+        selfHealing: {
+          healed: deterministicHeal.healed,
+          fixCount: deterministicHeal.fixCount,
+          summary: deterministicHeal.summary,
+          fixes: deterministicHeal.fixes,
+        },
+        requiresApproval: true,
+      });
     } catch (err) {
       next(err);
     }

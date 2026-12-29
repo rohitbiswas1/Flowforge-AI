@@ -13,8 +13,11 @@ import {
 import { safeExternalRequest, ProviderApiError } from './integrations/http-client.js';
 import { executeGithubNode, verifyGithubCredential } from './integrations/providers/github.js';
 import {
+  buildGoogleSheetsFormattingRequests,
   executeGoogleSheetsNode,
+  extractSheetName,
   extractSpreadsheetId,
+  inferColumnWidthPx,
   normalizeDateToYyyyMmDd,
   sanitizeSheetCell,
 } from './integrations/providers/google-sheets.js';
@@ -504,7 +507,7 @@ describe('Phase 6: External Integrations & Security', () => {
     const appendRes = await executeGoogleSheetsNode(
       'google_sheets_append_rows',
       {
-        spreadsheetIdOrUrl: '1a49hrM5-ukJV-mS6978VdfV-Je0YD9X9WzxPpA2HVa8',
+        spreadsheetIdOrUrl: '1TestSpreadsheetSample00000000000000000001',
         range: 'Bulk_Test!A:F',
         valuesJson: '{{input}}',
         valueInputOption: 'USER_ENTERED',
@@ -1172,5 +1175,421 @@ describe('Phase 6: External Integrations & Security', () => {
     expect((batchRes.output as { metrics: { inserted: number; skipped: number }; skippedInBatch: number; missingKeyCount: number }).metrics.inserted).toBe(2);
     expect((batchRes.output as { skippedInBatch: number }).skippedInBatch).toBe(1);
     expect((batchRes.output as { missingKeyCount: number }).missingKeyCount).toBe(1);
+  });
+
+  it('creates header row from columnOrder, avoids duplicate headers on rerun, generates batchUpdate formatting requests, and keeps append working if formatting fails', async () => {
+    // 1. Formatting request generation unit checks
+    expect(extractSheetName('Sheet2!A:C')).toBe('Sheet2');
+    expect(extractSheetName("'My Sheet'!A1:C10")).toBe('My Sheet');
+    expect(extractSheetName('A:C')).toBeNull();
+
+    expect(inferColumnWidthPx('Title')).toBeGreaterThanOrEqual(320);
+    expect(inferColumnWidthPx('Company')).toBeGreaterThanOrEqual(180);
+    expect(inferColumnWidthPx('Company')).toBeLessThan(inferColumnWidthPx('Title'));
+    expect(inferColumnWidthPx('Apply Link')).toBeGreaterThanOrEqual(340);
+
+    const reqsNoFilter = buildGoogleSheetsFormattingRequests({
+      sheetId: 42,
+      headers: ['Title', 'Company', 'Apply Link'],
+      endRowIndex: 5,
+      hasBasicFilter: false,
+    });
+    expect(reqsNoFilter.some((r) => 'repeatCell' in r && (r.repeatCell as { cell?: { userEnteredFormat?: { textFormat?: { bold?: boolean } } } }).cell?.userEnteredFormat?.textFormat?.bold === true)).toBe(true);
+    expect(reqsNoFilter.some((r) => 'updateSheetProperties' in r && (r.updateSheetProperties as { properties?: { gridProperties?: { frozenRowCount?: number } } }).properties?.gridProperties?.frozenRowCount === 1)).toBe(true);
+    expect(reqsNoFilter.filter((r) => 'updateDimensionProperties' in r)).toHaveLength(3);
+    expect(reqsNoFilter.some((r) => 'repeatCell' in r && (r.repeatCell as { cell?: { userEnteredFormat?: { wrapStrategy?: string; verticalAlignment?: string } } }).cell?.userEnteredFormat?.wrapStrategy === 'WRAP' && (r.repeatCell as { cell?: { userEnteredFormat?: { verticalAlignment?: string } } }).cell?.userEnteredFormat?.verticalAlignment === 'TOP')).toBe(true);
+    expect(reqsNoFilter.some((r) => 'setBasicFilter' in r)).toBe(true);
+
+    const reqsWithFilter = buildGoogleSheetsFormattingRequests({
+      sheetId: 42,
+      headers: ['Title', 'Company', 'Apply Link'],
+      endRowIndex: 5,
+      hasBasicFilter: true,
+    });
+    expect(reqsWithFilter.some((r) => 'setBasicFilter' in r)).toBe(false);
+
+    // 2. End-to-end Sheet2 internship workflow: header creation on empty sheet + batchUpdate formatting + USER_ENTERED links + no duplicate header on rerun
+    const sheet2Rows: unknown[][] = [];
+    let hasFilter = false;
+    const batchUpdateCalls: Array<{ requests: Array<Record<string, unknown>> }> = [];
+    const appendUrls: string[] = [];
+
+    const sheet2Mock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('fields=sheets')) {
+        return new Response(
+          JSON.stringify({
+            sheets: [
+              { properties: { sheetId: 0, title: 'Sheet1' } },
+              {
+                properties: { sheetId: 98765, title: 'Sheet2' },
+                ...(hasFilter ? { basicFilter: { range: { sheetId: 98765 } } } : {}),
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes(':batchUpdate') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { requests: Array<Record<string, unknown>> };
+        batchUpdateCalls.push(body);
+        if (body.requests.some((r) => 'setBasicFilter' in r)) {
+          hasFilter = true;
+        }
+        return new Response(JSON.stringify({ spreadsheetId: 'intern-sheet-1', replies: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':append') && init?.method === 'POST') {
+        appendUrls.push(u);
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        const startRow = sheet2Rows.length + 1;
+        sheet2Rows.push(...body.values);
+        const endRow = sheet2Rows.length;
+        return new Response(
+          JSON.stringify({
+            updates: {
+              updatedRange: `Sheet2!A${startRow}:C${endRow}`,
+              updatedRows: body.values.length,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ values: sheet2Rows }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const internships = [
+      {
+        Title: 'Software Engineering Intern',
+        Company: 'Acme Corp',
+        'Apply Link': 'https://acme.example.com/jobs/123',
+      },
+      {
+        Title: 'AI/ML Summer Intern',
+        Company: 'FlowForge Labs',
+        'Apply Link': 'https://flowforge.example.com/careers/456',
+      },
+    ];
+
+    const run1 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'intern-sheet-1',
+        range: 'Sheet2!A:C',
+        valuesJson: '{{input}}',
+        valueInputOption: 'USER_ENTERED',
+        columnOrder: 'Title, Company, Apply Link',
+        dedupeKeyField: 'Apply Link',
+      },
+      { ...emptyScope, input: internships },
+      mockContext(),
+      'ya29.mock-token',
+      sheet2Mock,
+    );
+
+    expect(appendUrls[0]).toContain('valueInputOption=USER_ENTERED');
+    expect(sheet2Rows[0]).toEqual(['Title', 'Company', 'Apply Link']);
+    expect(sheet2Rows).toHaveLength(3);
+    expect((run1.output as { formattingApplied: boolean }).formattingApplied).toBe(true);
+    expect(batchUpdateCalls).toHaveLength(1);
+    expect(
+      batchUpdateCalls[0]!.requests.some(
+        (r) =>
+          'updateSheetProperties' in r &&
+          (r.updateSheetProperties as { properties?: { sheetId?: number } }).properties?.sheetId === 98765,
+      ),
+    ).toBe(true);
+    expect(batchUpdateCalls[0]!.requests.some((r) => 'setBasicFilter' in r)).toBe(true);
+
+    // Rerun with a new internship -> header must NOT be duplicated, and basicFilter must NOT be re-added
+    const run2 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'intern-sheet-1',
+        range: 'Sheet2!A:C',
+        valuesJson: '{{input}}',
+        valueInputOption: 'USER_ENTERED',
+        columnOrder: 'Title, Company, Apply Link',
+        dedupeKeyField: 'Apply Link',
+      },
+      {
+        ...emptyScope,
+        input: [
+          ...internships,
+          {
+            Title: 'Backend Intern',
+            Company: 'Beta Inc',
+            'Apply Link': 'https://beta.example.com/apply/789',
+          },
+        ],
+      },
+      mockContext(),
+      'ya29.mock-token',
+      sheet2Mock,
+    );
+
+    expect(sheet2Rows.filter((r) => r[0] === 'Title')).toHaveLength(1);
+    expect(sheet2Rows).toHaveLength(4);
+    expect((run2.output as { metrics: { inserted: number; skipped: number } }).metrics).toEqual({
+      fetched: 3,
+      processed: 3,
+      inserted: 1,
+      skipped: 2,
+      failed: 0,
+    });
+    expect(batchUpdateCalls).toHaveLength(2);
+    expect(batchUpdateCalls[1]!.requests.some((r) => 'setBasicFilter' in r)).toBe(false);
+
+    // 3. Formatting failure still succeeds append and reports warning clearly in logs
+    const failingFormatMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('fields=sheets')) {
+        return new Response(
+          JSON.stringify({ sheets: [{ properties: { sheetId: 98765, title: 'Sheet2' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes(':batchUpdate') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: { message: 'Mock batchUpdate permission denied' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':append') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({ updates: { updatedRange: 'Sheet2!A1:C2', updatedRows: 2 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ values: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const failFmtRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'intern-sheet-1',
+        range: 'Sheet2!A:C',
+        valuesJson: '{{input}}',
+        columnOrder: 'Title, Company, Apply Link',
+      },
+      { ...emptyScope, input: [internships[0]] },
+      mockContext(),
+      'ya29.mock-token',
+      failingFormatMock,
+    );
+
+    expect((failFmtRes.output as { updatedRows: number; formattingApplied: boolean; formattingError?: string }).updatedRows).toBe(2);
+    expect((failFmtRes.output as { formattingApplied: boolean }).formattingApplied).toBe(false);
+    expect((failFmtRes.output as { formattingError?: string }).formattingError).toContain('403');
+    expect(failFmtRes.logs.some((l) => l.level === 'warn' && l.message.includes('Rows were written') && l.message.includes('formatting failed'))).toBe(true);
+  });
+
+  it('prevents duplicate headers even with alias names, dedupes via alias/full-row fallback on repeated runs, and resets data rows to white readable style', async () => {
+    // Seed tab "GitHub Issues" with an existing header using "link" instead of "html_url" + 1 existing issue row
+    const tabRows: unknown[][] = [
+      ['title', 'state', 'created_at', 'link'],
+      ['Existing Bug', 'open', '2026-12-28T10:00:00Z', 'https://github.com/octocat/sample-repo/issues/1'],
+    ];
+    const batchUpdates: Array<{ requests: Array<Record<string, unknown>> }> = [];
+    let appendCalls = 0;
+
+    const githubTabMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('fields=sheets')) {
+        return new Response(
+          JSON.stringify({
+            sheets: [{ properties: { sheetId: 321, title: 'GitHub Issues' }, basicFilter: { range: { sheetId: 321 } } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes(':batchUpdate') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { requests: Array<Record<string, unknown>> };
+        batchUpdates.push(body);
+        return new Response(JSON.stringify({ replies: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':append') && init?.method === 'POST') {
+        appendCalls++;
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        const startRow = tabRows.length + 1;
+        tabRows.push(...body.values);
+        return new Response(
+          JSON.stringify({
+            updates: {
+              updatedRange: `'GitHub Issues'!A${startRow}:D${tabRows.length}`,
+              updatedRows: body.values.length,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ values: tabRows }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const issuesPayload = {
+      issues: [
+        {
+          number: 1,
+          title: 'Existing Bug',
+          state: 'open',
+          created_at: '2026-12-28T10:00:00Z',
+          html_url: 'https://github.com/octocat/sample-repo/issues/1',
+        },
+        {
+          number: 2,
+          title: 'New Feature Request',
+          state: 'open',
+          created_at: '2026-12-29T10:00:00Z',
+          html_url: 'https://github.com/octocat/sample-repo/issues/2',
+        },
+      ],
+    };
+
+    // Run 1: existing header ("link") must NOT be duplicated, issue #1 must be deduped via alias (html_url == link), only issue #2 appended
+    const run1 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'gh-issues-sheet',
+        range: "'GitHub Issues'!A:D",
+        valuesJson: '{{input}}',
+        columnOrder: 'title, state, created_at, html_url',
+        dedupeKeyField: 'html_url',
+      },
+      { ...emptyScope, input: issuesPayload },
+      mockContext(),
+      'ya29.mock-token',
+      githubTabMock,
+    );
+
+    expect(appendCalls).toBe(1);
+    expect(tabRows).toHaveLength(3); // 1 header + 2 issues (no duplicate header, no duplicate issue #1)
+    expect(tabRows[0]).toEqual(['title', 'state', 'created_at', 'link']);
+    expect(tabRows[2]).toEqual([
+      'New Feature Request',
+      'open',
+      '2026-12-29T10:00:00Z',
+      'https://github.com/octocat/sample-repo/issues/2',
+    ]);
+    expect((run1.output as { metrics: { inserted: number; skipped: number } }).metrics).toEqual({
+      fetched: 2,
+      processed: 2,
+      inserted: 1,
+      skipped: 1,
+      failed: 0,
+    });
+
+    // Verify formatting: header style (dark fill + bold white text) ONLY on row 0..1; data rows (1..end) reset to white background + non-bold dark text
+    expect(batchUpdates).toHaveLength(1);
+    const repeatCells = batchUpdates[0]!.requests.filter((r) => 'repeatCell' in r) as Array<{
+      repeatCell: {
+        range: { startRowIndex: number; endRowIndex: number };
+        cell: {
+          userEnteredFormat: {
+            backgroundColor?: { red: number; green: number; blue: number };
+            textFormat?: { bold?: boolean };
+          };
+        };
+      };
+    }>;
+    const headerFmt = repeatCells.find((r) => r.repeatCell.range.startRowIndex === 0);
+    const dataFmt = repeatCells.find((r) => r.repeatCell.range.startRowIndex === 1);
+    expect(headerFmt?.repeatCell.range.endRowIndex).toBe(1);
+    expect(headerFmt?.repeatCell.cell.userEnteredFormat.textFormat?.bold).toBe(true);
+    expect(dataFmt?.repeatCell.range.startRowIndex).toBe(1);
+    expect(dataFmt?.repeatCell.range.endRowIndex).toBeGreaterThanOrEqual(3);
+    expect(dataFmt?.repeatCell.cell.userEnteredFormat.backgroundColor).toEqual({ red: 1, green: 1, blue: 1 });
+    expect(dataFmt?.repeatCell.cell.userEnteredFormat.textFormat?.bold).toBe(false);
+
+    // Run 2 with identical payload -> adds ZERO new rows and still repairs formatting
+    const run2 = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'gh-issues-sheet',
+        range: "'GitHub Issues'!A:D",
+        valuesJson: '{{input}}',
+        columnOrder: 'title, state, created_at, html_url',
+        dedupeKeyField: 'html_url',
+      },
+      { ...emptyScope, input: issuesPayload },
+      mockContext(),
+      'ya29.mock-token',
+      githubTabMock,
+    );
+
+    expect(appendCalls).toBe(1); // zero new append calls
+    expect(tabRows).toHaveLength(3);
+    expect((run2.output as { metrics: { inserted: number; skipped: number } }).metrics).toEqual({
+      fetched: 2,
+      processed: 2,
+      inserted: 0,
+      skipped: 2,
+      failed: 0,
+    });
+    expect(batchUpdates).toHaveLength(2); // formatting repair still ran on existing rows
+
+    // Test full-row fallback when dedupe key column is empty/missing in existing sheet rows
+    const noKeyTabRows: unknown[][] = [
+      ['title', 'state', 'created_at', 'html_url'],
+      ['Existing Bug', 'open', '2026-12-28T10:00:00Z', ''],
+    ];
+    let noKeyAppends = 0;
+    const noKeyMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('fields=sheets')) {
+        return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 322, title: 'GitHub Issues' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':append') && init?.method === 'POST') {
+        noKeyAppends++;
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        noKeyTabRows.push(...body.values);
+        return new Response(JSON.stringify({ updates: { updatedRange: "'GitHub Issues'!A3:D3", updatedRows: body.values.length } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ values: noKeyTabRows }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const noKeyRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'gh-no-key-sheet',
+        range: "'GitHub Issues'!A:D",
+        valuesJson: '{{input}}',
+        columnOrder: 'title, state, created_at, html_url',
+        dedupeKeyField: 'html_url',
+      },
+      {
+        ...emptyScope,
+        input: [
+          { title: 'Existing Bug', state: 'open', created_at: '2026-12-28T10:00:00Z', html_url: '' },
+        ],
+      },
+      mockContext(),
+      'ya29.mock-token',
+      noKeyMock,
+    );
+    expect(noKeyAppends).toBe(0);
+    expect((noKeyRes.output as { metrics: { inserted: number; skipped: number } }).metrics.skipped).toBe(1);
   });
 });

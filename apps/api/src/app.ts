@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { APP_INFO } from '@flowforge/shared';
 import { prisma } from '@flowforge/database';
-import type { AppEnv } from './config/env.js';
+import { getAppBaseUrl, type AppEnv } from './config/env.js';
 import { createRedisConnection } from './queue/redis.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { errorHandler } from './middleware/error.js';
@@ -27,9 +27,10 @@ export function createApp(env: AppEnv): Express {
   const app = express();
 
   app.use(helmet());
+  const allowedOrigins = Array.from(new Set([env.CORS_ORIGIN, getAppBaseUrl(env)]));
   app.use(
     cors({
-      origin: env.CORS_ORIGIN,
+      origin: allowedOrigins,
       credentials: true,
     }),
   );

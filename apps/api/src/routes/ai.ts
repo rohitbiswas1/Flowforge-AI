@@ -1,22 +1,28 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { decryptSecret, prisma, WorkflowStatus, WorkspaceRole } from '@flowforge/database';
+import { prisma, WorkflowStatus, WorkspaceRole } from '@flowforge/database';
 import {
   AiEditRequestSchema,
   AiGenerateRequestSchema,
-  validateWorkflowGraph,
   WorkflowGraphSchema,
 } from '@flowforge/shared';
 import type { AppEnv } from '../config/env.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { redactSecrets } from '../engine/redact.js';
+import {
+  consumeDefaultAiQuota,
+  getDailyAiUsage,
+  resolveGeminiCredentialForUser,
+} from '../services/default-ai-quota.js';
+import { selfHealWorkflow } from '../services/self-healer.js';
 import { recordAuditLog } from '../services/audit.js';
 import {
   editWorkflowWithAi,
   generateWorkflowWithAi,
 } from '../ai/workflow-generator.js';
+import { listAvailableGeminiModels } from '../ai/gemini-client.js';
 
 const ApproveDraftSchema = z.object({
   graph: WorkflowGraphSchema,
@@ -43,47 +49,6 @@ export function createAiRouter(
     },
   });
 
-  async function resolveGeminiApiKey(workspaceId: string, credentialId?: string): Promise<string> {
-    if (credentialId) {
-      const cred = await prisma.credential.findFirst({
-        where: { id: credentialId, workspaceId, provider: 'gemini' },
-      });
-      if (!cred) {
-        throw new ApiError(
-          403,
-          'INVALID_CREDENTIAL_REFERENCE',
-          'Gemini credential not found in this workspace.',
-        );
-      }
-      return decryptSecret(
-        { encryptedData: cred.encryptedData, iv: cred.iv, authTag: cred.authTag },
-        env.ENCRYPTION_KEY,
-      );
-    }
-
-    if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 0) {
-      return env.GEMINI_API_KEY.trim();
-    }
-
-    // Fallback to workspace's first Gemini credential if available
-    const wsCred = await prisma.credential.findFirst({
-      where: { workspaceId, provider: 'gemini' },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (wsCred) {
-      return decryptSecret(
-        { encryptedData: wsCred.encryptedData, iv: wsCred.iv, authTag: wsCred.authTag },
-        env.ENCRYPTION_KEY,
-      );
-    }
-
-    throw new ApiError(
-      400,
-      'GEMINI_NOT_CONFIGURED',
-      'Gemini API key is not configured. Set GEMINI_API_KEY on the server or add a Gemini credential in Credentials.',
-    );
-  }
-
   router.get('/status', requireWorkspaceRole(WorkspaceRole.VIEWER), async (req, res, next) => {
     try {
       const workspaceId = req.workspace!.workspaceId;
@@ -92,21 +57,46 @@ export function createAiRouter(
         select: { id: true, name: true, maskedPreview: true },
       });
 
-      const serverConfigured = Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 0);
+      const serverConfigured = Boolean(
+        env.GEMINI_DEFAULT_API_KEY && env.GEMINI_DEFAULT_API_KEY.trim().length > 0,
+      );
+      let suggestedModels = Array.from(
+        new Set([
+          env.GEMINI_DEFAULT_MODEL,
+          'gemini-2.5-flash',
+          'gemini-2.5-flash-lite',
+          'gemini-2.0-flash',
+        ]),
+      );
+
+      if (env.NODE_ENV !== 'test') {
+        try {
+          const resolved = await resolveGeminiCredentialForUser({
+            workspaceId,
+            env,
+          }).catch(() => null);
+          if (resolved?.apiKey) {
+            const liveModels = await listAvailableGeminiModels(resolved.apiKey);
+            if (liveModels.length > 0) {
+              suggestedModels = liveModels.includes(env.GEMINI_DEFAULT_MODEL)
+                ? [env.GEMINI_DEFAULT_MODEL, ...liveModels.filter((m) => m !== env.GEMINI_DEFAULT_MODEL)]
+                : liveModels;
+            }
+          }
+        } catch {
+          // Keep safe fallback list if model listing fails transiently
+        }
+      }
+
+      const dailyQuota = await getDailyAiUsage(req.authUser!.id);
+
       res.json({
         configured: serverConfigured || wsGeminiCreds.length > 0,
         serverKeyConfigured: serverConfigured,
-        defaultModel: env.GEMINI_DEFAULT_MODEL,
-        suggestedModels: Array.from(
-          new Set([
-            env.GEMINI_DEFAULT_MODEL,
-            'gemini-flash-lite-latest',
-            'gemini-3.5-flash-lite',
-            'gemini-3.1-flash-lite',
-            'gemini-3.8-flash',
-          ]),
-        ),
+        defaultModel: suggestedModels[0] ?? env.GEMINI_DEFAULT_MODEL,
+        suggestedModels,
         workspaceGeminiCredentials: wsGeminiCreds,
+        dailyQuota,
       });
     } catch (err) {
       next(err);
@@ -118,18 +108,37 @@ export function createAiRouter(
     aiLimiter,
     requireWorkspaceRole(WorkspaceRole.EDITOR),
     async (req, res, next) => {
+      let resolvedKeyForRedaction: string | undefined;
       try {
         const data = AiGenerateRequestSchema.parse(req.body);
         const workspaceId = req.workspace!.workspaceId;
-        const apiKey = await resolveGeminiApiKey(workspaceId, data.credentialId);
+        const resolved = await resolveGeminiCredentialForUser({
+          workspaceId,
+          credentialId: data.credentialId,
+          env,
+        });
+        resolvedKeyForRedaction = resolved.apiKey;
+
+        if (resolved.source === 'default_server') {
+          await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
+        }
+
+        const healthyCreds = await prisma.credential.findMany({
+          where: { workspaceId, healthStatus: 'HEALTHY' },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, provider: true, accountEmail: true },
+        });
 
         const proposal = await generateWorkflowWithAi({
           prompt: data.prompt,
           language: data.language,
           model: data.model || env.GEMINI_DEFAULT_MODEL,
-          apiKey,
+          apiKey: resolved.apiKey,
           timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
           maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
+          workspaceDefaults: {
+            connectedCredentials: healthyCreds,
+          },
         });
 
         await recordAuditLog({
@@ -137,18 +146,25 @@ export function createAiRouter(
           userId: req.authUser!.id,
           action: 'ai.workflow.generate',
           resourceType: 'workflow_proposal',
-          details: redactSecrets({
-            model: proposal.meta.model,
-            latencyMs: proposal.meta.latencyMs,
-            detectedLanguage: proposal.detectedLanguage,
-            nodeCount: proposal.graph.nodes.length,
-            usage: proposal.meta.usage,
-          }) as object,
+          details: redactSecrets(
+            {
+              model: proposal.meta.model,
+              latencyMs: proposal.meta.latencyMs,
+              detectedLanguage: proposal.detectedLanguage,
+              nodeCount: proposal.graph.nodes.length,
+              usage: proposal.meta.usage,
+              keySource: resolved.source,
+            },
+            [resolved.apiKey],
+          ) as object,
           ipAddress: req.ip,
         });
 
         res.json({ proposal });
       } catch (err) {
+        if (resolvedKeyForRedaction && err instanceof Error) {
+          err.message = String(redactSecrets(err.message, [resolvedKeyForRedaction]));
+        }
         next(err);
       }
     },
@@ -159,17 +175,27 @@ export function createAiRouter(
     aiLimiter,
     requireWorkspaceRole(WorkspaceRole.EDITOR),
     async (req, res, next) => {
+      let resolvedKeyForRedaction: string | undefined;
       try {
         const data = AiEditRequestSchema.parse(req.body);
         const workspaceId = req.workspace!.workspaceId;
-        const apiKey = await resolveGeminiApiKey(workspaceId, data.credentialId);
+        const resolved = await resolveGeminiCredentialForUser({
+          workspaceId,
+          credentialId: data.credentialId,
+          env,
+        });
+        resolvedKeyForRedaction = resolved.apiKey;
+
+        if (resolved.source === 'default_server') {
+          await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
+        }
 
         const proposal = await editWorkflowWithAi({
           instruction: data.instruction,
           currentGraph: data.currentGraph,
           language: data.language,
           model: data.model || env.GEMINI_DEFAULT_MODEL,
-          apiKey,
+          apiKey: resolved.apiKey,
           timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
           maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
         });
@@ -179,16 +205,23 @@ export function createAiRouter(
           userId: req.authUser!.id,
           action: 'ai.workflow.edit',
           resourceType: 'workflow_proposal',
-          details: redactSecrets({
-            model: proposal.meta.model,
-            latencyMs: proposal.meta.latencyMs,
-            diff: proposal.diff,
-          }) as object,
+          details: redactSecrets(
+            {
+              model: proposal.meta.model,
+              latencyMs: proposal.meta.latencyMs,
+              diff: proposal.diff,
+              keySource: resolved.source,
+            },
+            [resolved.apiKey],
+          ) as object,
           ipAddress: req.ip,
         });
 
         res.json({ proposal });
       } catch (err) {
+        if (resolvedKeyForRedaction && err instanceof Error) {
+          err.message = String(redactSecrets(err.message, [resolvedKeyForRedaction]));
+        }
         next(err);
       }
     },
@@ -204,7 +237,9 @@ export function createAiRouter(
         const workspaceId = req.workspace!.workspaceId;
         const userId = req.authUser!.id;
 
-        const validation = validateWorkflowGraph(data.graph.nodes, data.graph.edges);
+        const healed = selfHealWorkflow(data.graph);
+        const healedGraph = healed.graph;
+        const validation = healed.validation;
         if (!validation.valid) {
           throw new ApiError(
             400,
@@ -219,11 +254,11 @@ export function createAiRouter(
             data: {
               workspaceId,
               createdById: userId,
-              name: data.graph.name,
-              description: data.graph.description ?? null,
+              name: healedGraph.name,
+              description: healedGraph.description ?? null,
               status: WorkflowStatus.DRAFT,
               privacyMode: false,
-              draftGraphJson: data.graph as object,
+              draftGraphJson: healedGraph as object,
             },
           });
 
@@ -235,7 +270,7 @@ export function createAiRouter(
                 ? `AI Draft: ${data.promptSummary.slice(0, 120)}`
                 : 'AI-generated draft',
               createdById: userId,
-              graphJson: data.graph as object,
+              graphJson: healedGraph as object,
             },
           });
 
@@ -251,11 +286,19 @@ export function createAiRouter(
           action: 'ai.workflow.approve_draft',
           resourceType: 'workflow',
           resourceId: workflow.id,
-          details: { name: workflow.name },
+          details: { name: workflow.name, selfHealing: healed.summary || undefined },
           ipAddress: req.ip,
         });
 
-        res.status(201).json({ workflow });
+        res.status(201).json({
+          workflow,
+          selfHealing: {
+            healed: healed.healed,
+            fixCount: healed.fixCount,
+            summary: healed.summary,
+            fixes: healed.fixes,
+          },
+        });
       } catch (err) {
         next(err);
       }

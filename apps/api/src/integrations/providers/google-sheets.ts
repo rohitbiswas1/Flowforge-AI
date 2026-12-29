@@ -12,12 +12,237 @@ import type { NodeExecutionContext, NodeExecutorResult } from '../../engine/type
 import { resolveExpressionValue, resolveTemplateString, type ExpressionScope } from '../../engine/expressions.js';
 import { PermanentNodeError, RetryableNodeError } from '../../engine/executors.js';
 import { redactSecrets } from '../../engine/redact.js';
+import { quoteSheetRangeIfNeeded } from '../../services/self-healer.js';
 
 export function extractSpreadsheetId(idOrUrl: string): string {
   const trimmed = idOrUrl.trim();
   const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
   if (match?.[1]) return match[1];
   return trimmed;
+}
+
+export function extractSheetName(range: string): string | null {
+  const bangIdx = range.lastIndexOf('!');
+  if (bangIdx < 0) return null;
+  let name = range.slice(0, bangIdx).trim();
+  if (name.startsWith("'") && name.endsWith("'") && name.length >= 2) {
+    name = name.slice(1, -1).replace(/''/g, "'");
+  }
+  return name || null;
+}
+
+export function colIndexToLetter(colIndexZeroBased: number): string {
+  let n = colIndexZeroBased + 1;
+  let result = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result || 'A';
+}
+
+export function inferColumnWidthPx(header: string): number {
+  const h = header.trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (/\b(link|url|href|website|apply|html url)\b/.test(h)) return 380;
+  if (/\b(title|role|task|position|description|summary|notes|subject)\b/.test(h)) return 360;
+  if (/\b(company|org|organization|employer|project|team|location|category|name)\b/.test(h)) return 220;
+  if (/\b(date|time|created|status|state|priority|id|sha|type|number)\b/.test(h)) return 140;
+  return 200;
+}
+
+const DEDUPE_ALIAS_GROUPS: string[][] = [
+  ['html_url', 'htmlurl', 'url', 'link', 'issue_link', 'issue link', 'apply_link', 'apply link', 'href'],
+  ['created_at', 'createdat', 'created_date', 'created date', 'created', 'date', 'start date', 'start_date'],
+  ['author', 'user', 'creator', 'login'],
+  ['title', 'name', 'subject'],
+  ['state', 'status'],
+  ['sha', 'id', 'number'],
+];
+
+function expandFieldAliases(field: string): string[] {
+  const lower = field.trim().toLowerCase();
+  if (!lower) return [];
+  const results = new Set<string>([lower, lower.replace(/\s+/g, '_'), lower.replace(/[_-]+/g, ' ')]);
+  for (const group of DEDUPE_ALIAS_GROUPS) {
+    if (group.includes(lower) || group.includes(lower.replace(/\s+/g, '_')) || group.includes(lower.replace(/[_-]+/g, ' '))) {
+      for (const alias of group) results.add(alias);
+    }
+  }
+  return Array.from(results);
+}
+
+function findColumnIndexWithAliases(columns: unknown[], targetField: string): number {
+  const aliases = new Set(expandFieldAliases(targetField));
+  for (let i = 0; i < columns.length; i++) {
+    const col = String(columns[i] ?? '').trim().toLowerCase();
+    if (!col) continue;
+    if (aliases.has(col) || aliases.has(col.replace(/\s+/g, '_')) || aliases.has(col.replace(/[_-]+/g, ' '))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function getObjectFieldWithAliases(obj: Record<string, unknown>, targetField: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(obj, targetField) && obj[targetField] !== undefined) {
+    return obj[targetField];
+  }
+  const aliases = new Set(expandFieldAliases(targetField));
+  for (const [k, v] of Object.entries(obj)) {
+    const kl = k.trim().toLowerCase();
+    if ((aliases.has(kl) || aliases.has(kl.replace(/\s+/g, '_'))) && v !== undefined) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+function buildRowSignature(row: unknown[]): string {
+  return row.map((c) => String(c ?? '').trim()).join('\u0000');
+}
+
+export function firstRowMatchesHeaders(firstRow: unknown[] | undefined, headers: string[]): boolean {
+  if (!firstRow || headers.length === 0) return false;
+  const normalizedFirst = firstRow.map((c) => String(c ?? '').trim().toLowerCase());
+  return headers.every((h, idx) => normalizedFirst[idx] === h.trim().toLowerCase());
+}
+
+export interface SheetFormattingOptions {
+  sheetId: number;
+  headers: string[];
+  endRowIndex: number;
+  hasBasicFilter?: boolean;
+  insertHeaderRowAtTop?: boolean;
+}
+
+export function buildGoogleSheetsFormattingRequests(
+  opts: SheetFormattingOptions,
+): Array<Record<string, unknown>> {
+  const colCount = Math.max(opts.headers.length, 1);
+  const endRowIndex = Math.max(opts.endRowIndex, 2);
+  const requests: Array<Record<string, unknown>> = [];
+
+  if (opts.insertHeaderRowAtTop) {
+    requests.push({
+      insertDimension: {
+        range: {
+          sheetId: opts.sheetId,
+          dimension: 'ROWS',
+          startIndex: 0,
+          endIndex: 1,
+        },
+        inheritFromBefore: false,
+      },
+    });
+  }
+
+  // Bold header row with dark navy fill and white text
+  requests.push({
+    repeatCell: {
+      range: {
+        sheetId: opts.sheetId,
+        startRowIndex: 0,
+        endRowIndex: 1,
+        startColumnIndex: 0,
+        endColumnIndex: colCount,
+      },
+      cell: {
+        userEnteredFormat: {
+          backgroundColor: { red: 0.118, green: 0.227, blue: 0.373 },
+          horizontalAlignment: 'LEFT',
+          verticalAlignment: 'MIDDLE',
+          wrapStrategy: 'WRAP',
+          textFormat: {
+            foregroundColor: { red: 1, green: 1, blue: 1 },
+            bold: true,
+            fontSize: 10,
+          },
+        },
+      },
+      fields:
+        'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy)',
+    },
+  });
+
+  // Freeze header row
+  requests.push({
+    updateSheetProperties: {
+      properties: {
+        sheetId: opts.sheetId,
+        gridProperties: {
+          frozenRowCount: 1,
+        },
+      },
+      fields: 'gridProperties.frozenRowCount',
+    },
+  });
+
+  // Sensible column widths based on column type
+  for (let colIdx = 0; colIdx < colCount; colIdx++) {
+    const headerLabel = opts.headers[colIdx] ?? `Column ${colIdx + 1}`;
+    requests.push({
+      updateDimensionProperties: {
+        range: {
+          sheetId: opts.sheetId,
+          dimension: 'COLUMNS',
+          startIndex: colIdx,
+          endIndex: colIdx + 1,
+        },
+        properties: {
+          pixelSize: inferColumnWidthPx(headerLabel),
+        },
+        fields: 'pixelSize',
+      },
+    });
+  }
+
+  // Reset data rows to clean white background & readable dark non-bold text with wrapping and top alignment
+  requests.push({
+    repeatCell: {
+      range: {
+        sheetId: opts.sheetId,
+        startRowIndex: 1,
+        endRowIndex,
+        startColumnIndex: 0,
+        endColumnIndex: colCount,
+      },
+      cell: {
+        userEnteredFormat: {
+          backgroundColor: { red: 1, green: 1, blue: 1 },
+          horizontalAlignment: 'LEFT',
+          verticalAlignment: 'TOP',
+          wrapStrategy: 'WRAP',
+          textFormat: {
+            foregroundColor: { red: 0.12, green: 0.14, blue: 0.18 },
+            bold: false,
+            fontSize: 10,
+          },
+        },
+      },
+      fields:
+        'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy)',
+    },
+  });
+
+  // Add basic filter on header row if one does not already exist
+  if (!opts.hasBasicFilter) {
+    requests.push({
+      setBasicFilter: {
+        filter: {
+          range: {
+            sheetId: opts.sheetId,
+            startRowIndex: 0,
+            endRowIndex,
+            startColumnIndex: 0,
+            endColumnIndex: colCount,
+          },
+        },
+      },
+    });
+  }
+
+  return requests;
 }
 
 export function parseA1Range(range: string): {
@@ -83,12 +308,42 @@ export function normalizeDateToYyyyMmDd(value: unknown): string {
 }
 
 function unwrapArrayPayload(rawValues: unknown): unknown {
-  let unwrapped = rawValues;
+  const unwrapped = rawValues;
   if (!Array.isArray(unwrapped) && unwrapped && typeof unwrapped === 'object') {
     const rec = unwrapped as Record<string, unknown>;
-    if (Array.isArray(rec.values)) unwrapped = rec.values;
-    else if (Array.isArray(rec.rows)) unwrapped = rec.rows;
-    else if (Array.isArray(rec.records)) unwrapped = rec.records;
+    for (const key of [
+      'values',
+      'rows',
+      'records',
+      'issues',
+      'commits',
+      'repositories',
+      'pullRequests',
+      'messages',
+      'matches',
+      'items',
+      'data',
+    ]) {
+      if (Array.isArray(rec[key])) {
+        return rec[key];
+      }
+    }
+    if (typeof rec.text === 'string') {
+      const cleaned = rec.text
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      if (cleaned.startsWith('[') || cleaned.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(cleaned) as unknown;
+          if (Array.isArray(parsed)) return parsed;
+          return unwrapArrayPayload(parsed);
+        } catch {
+          // fall through
+        }
+      }
+    }
   }
   return unwrapped;
 }
@@ -106,7 +361,7 @@ function normalizeRowsTo2DArray(
 
   const mapObjectToRow = (obj: Record<string, unknown>, keys: string[]) =>
     keys.map((k) => {
-      const val = obj[k];
+      const val = getObjectFieldWithAliases(obj, k);
       const normalized = /date/i.test(k) && val ? normalizeDateToYyyyMmDd(val) : val;
       return sanitizeSheetCell(normalized, escapeFormulaInjection);
     });
@@ -301,7 +556,7 @@ export async function executeGoogleSheetsNode(
       const cfg = GoogleSheetsAppendRowsConfigSchema.parse(rawConfig);
       const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
       if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
-      const range = resolveTemplateString(cfg.range, scope).trim();
+      const range = quoteSheetRangeIfNeeded(resolveTemplateString(cfg.range, scope).trim());
       const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
       if (resolvedValues === undefined || resolvedValues === null || resolvedValues === '') {
         throw new PermanentNodeError(
@@ -338,77 +593,137 @@ export async function executeGoogleSheetsNode(
       let skippedInBatch = 0;
       let missingKeyCount = 0;
       let cachedSheetRows: unknown[][] | null = null;
+      let preResolvedSheetId: number | undefined;
+      let preResolvedHasBasicFilter = false;
+      let tabAutoCreated = false;
+      const targetSheetNamePre = extractSheetName(range);
+
+      if (targetSheetNamePre) {
+        try {
+          const meta = await callSheets(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(sheetId,title),basicFilter)`,
+          );
+          if (Array.isArray(meta.sheets) && meta.sheets.length > 0) {
+            const sheetsList = meta.sheets as Array<{
+              properties?: { sheetId?: number; title?: string };
+              basicFilter?: unknown;
+            }>;
+            const matched =
+              sheetsList.find((s) => s.properties?.title === targetSheetNamePre) ??
+              sheetsList.find(
+                (s) => s.properties?.title?.toLowerCase() === targetSheetNamePre.toLowerCase(),
+              );
+            if (matched?.properties && typeof matched.properties.sheetId === 'number') {
+              preResolvedSheetId = matched.properties.sheetId;
+              preResolvedHasBasicFilter = Boolean(matched.basicFilter);
+            } else {
+              const addRes = await callSheets(
+                `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+                'POST',
+                {
+                  requests: [{ addSheet: { properties: { title: targetSheetNamePre } } }],
+                },
+                true,
+              );
+              const replies = (Array.isArray(addRes.replies) ? addRes.replies : []) as Array<{
+                addSheet?: { properties?: { sheetId?: number } };
+              }>;
+              preResolvedSheetId = replies[0]?.addSheet?.properties?.sheetId;
+              preResolvedHasBasicFilter = false;
+              tabAutoCreated = true;
+              cachedSheetRows = [];
+            }
+          }
+        } catch {
+          // Non-fatal: continue with append; formatting step will also attempt resolution
+        }
+      }
 
       const explicitCols = cfg.columnOrder
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
 
-      // Persistent + live-sheet duplicate prevention
-      if (cfg.dedupeKeyField.trim() && Array.isArray(unwrappedItems)) {
-        const keyField = cfg.dedupeKeyField.trim();
-        const existingKeys = new Set<string>();
-        let liveSheetReadSucceeded = false;
+      // Read existing sheet rows when dedupeKeyField is set or when checking headers/full-row duplicates
+      const keyField = cfg.dedupeKeyField.trim();
+      const shouldPreReadSheet =
+        cachedSheetRows === null &&
+        (Boolean(keyField) || cfg.includeHeaders || explicitCols.length > 0 || cfg.insertionMode === 'first_empty_row');
 
+      if (shouldPreReadSheet) {
         try {
           const existingData = await callSheets(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`,
           );
-          const existingRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
-          cachedSheetRows = existingRows;
-          liveSheetReadSucceeded = true;
+          cachedSheetRows = (Array.isArray(existingData.values) ? existingData.values : []) as unknown[][];
+        } catch {
+          // Live sheet read failed transiently (or test mock only handles POST)
+        }
+      }
 
-          // Determine if row 0 is a header row and locate the dedupe key column index
-          const firstRow = existingRows[0] ?? [];
+      // Persistent + live-sheet duplicate prevention (keyed dedupe with alias resolution + full-row fallback)
+      if (Array.isArray(unwrappedItems) && (keyField || (cachedSheetRows && cachedSheetRows.length > 0))) {
+        const existingKeys = new Set<string>();
+        const existingRowSignatures = new Set<string>();
+        let keyColIdx = -1;
+        let existingHasMissingKeyCells = false;
+
+        if (cachedSheetRows && cachedSheetRows.length > 0) {
+          const firstRow = cachedSheetRows[0] ?? [];
           const firstRowStrs = firstRow.map((c) => String(c ?? '').trim());
-          const headerColIdx = firstRowStrs.findIndex(
-            (h) => h.toLowerCase() === keyField.toLowerCase(),
-          );
-          const configuredColIdx = explicitCols.findIndex(
-            (c) => c.toLowerCase() === keyField.toLowerCase(),
-          );
+          const headerColIdx = keyField ? findColumnIndexWithAliases(firstRowStrs, keyField) : -1;
+          const configuredColIdx = keyField ? findColumnIndexWithAliases(explicitCols, keyField) : -1;
           const hasHeaderRow =
-            existingRows.length > 0 &&
+            firstRowStrs.some((c) => c !== '') &&
             (headerColIdx >= 0 ||
               (explicitCols.length > 0 &&
-                explicitCols.some((c, i) => (firstRowStrs[i] ?? '').toLowerCase() === c.toLowerCase())));
-          const keyColIdx = headerColIdx >= 0 ? headerColIdx : configuredColIdx;
+                explicitCols.some((c, i) => {
+                  const cell = (firstRowStrs[i] ?? '').toLowerCase();
+                  return cell !== '' && expandFieldAliases(c).includes(cell);
+                })) ||
+              firstRowStrs.every((c) => c === '' || !/^https?:\/\//i.test(c)));
 
-          const dataRows = hasHeaderRow ? existingRows.slice(1) : existingRows;
+          keyColIdx = headerColIdx >= 0 ? headerColIdx : configuredColIdx;
+
+          const dataRows = hasHeaderRow ? cachedSheetRows.slice(1) : cachedSheetRows;
           let nonEmptyDataRowCount = 0;
           for (const row of dataRows) {
             if (!Array.isArray(row)) continue;
-            // Ignore completely empty formatted rows
             const hasAnyValue = row.some(
               (cell) => cell !== undefined && cell !== null && String(cell).trim() !== '',
             );
             if (!hasAnyValue) continue;
 
-            if (keyColIdx >= 0) {
+            // Always capture full-row signature as fallback when key column is missing/empty
+            const trimmedRow = row.map((cell) => sanitizeSheetCell(cell, cfg.escapeFormulaInjection));
+            existingRowSignatures.add(buildRowSignature(trimmedRow));
+
+            if (keyField && keyColIdx >= 0) {
               const cellVal = String(row[keyColIdx] ?? '').trim();
               if (cellVal) {
                 nonEmptyDataRowCount++;
                 existingKeys.add(cellVal);
+              } else {
+                existingHasMissingKeyCells = true;
               }
             } else {
               nonEmptyDataRowCount++;
-              for (const cell of row) {
-                const s = String(cell ?? '').trim();
-                if (s) existingKeys.add(s);
+              if (keyField) {
+                existingHasMissingKeyCells = true;
+                for (const cell of row) {
+                  const s = String(cell ?? '').trim();
+                  if (s) existingKeys.add(s);
+                }
               }
             }
           }
 
-          // Reconcile DB deduplication records with fresh live sheet state:
-          // - If sheet has 0 data rows (cleared), purge all stale DB records for this tab.
-          // - If dedupeKeyField is a visible sheet column (keyColIdx >= 0), prune keys no longer in the sheet.
-          // - If dedupeKeyField is an external/hidden key (e.g. "sha") and sheet has data rows, merge DB keys.
-          if (isUuidWorkspace) {
+          if (keyField && isUuidWorkspace) {
             if (nonEmptyDataRowCount === 0) {
               await prisma.deduplicationRecord.deleteMany({
                 where: { workspaceId: context.workspaceId, scopeKey },
               });
-            } else if (keyColIdx >= 0) {
+            } else if (keyColIdx >= 0 && !existingHasMissingKeyCells) {
               await prisma.deduplicationRecord.deleteMany({
                 where: {
                   workspaceId: context.workspaceId,
@@ -420,7 +735,7 @@ export async function executeGoogleSheetsNode(
               const candidateKeys = unwrappedItems
                 .map((item) =>
                   item && typeof item === 'object'
-                    ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
+                    ? String(getObjectFieldWithAliases(item as Record<string, unknown>, keyField) ?? '').trim()
                     : '',
                 )
                 .filter(Boolean);
@@ -433,51 +748,91 @@ export async function executeGoogleSheetsNode(
               }
             }
           }
-        } catch {
-          // Live sheet read failed transiently; fall back to persistent DB dedupe
-          if (isUuidWorkspace) {
-            const candidateKeys = unwrappedItems
-              .map((item) =>
-                item && typeof item === 'object'
-                  ? String((item as Record<string, unknown>)[keyField] ?? '').trim()
-                  : '',
-              )
-              .filter(Boolean);
-            if (candidateKeys.length > 0) {
-              const persisted = await prisma.deduplicationRecord.findMany({
-                where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
-                select: { uniqueKey: true },
-              });
-              for (const p of persisted) existingKeys.add(p.uniqueKey);
-            }
+        } else if (keyField && isUuidWorkspace) {
+          // Live sheet read failed/unavailable -> fall back to persistent DB dedupe
+          const candidateKeys = unwrappedItems
+            .map((item) =>
+              item && typeof item === 'object'
+                ? String(getObjectFieldWithAliases(item as Record<string, unknown>, keyField) ?? '').trim()
+                : '',
+            )
+            .filter(Boolean);
+          if (candidateKeys.length > 0) {
+            const persisted = await prisma.deduplicationRecord.findMany({
+              where: { workspaceId: context.workspaceId, scopeKey, uniqueKey: { in: candidateKeys } },
+              select: { uniqueKey: true },
+            });
+            for (const p of persisted) existingKeys.add(p.uniqueKey);
           }
         }
 
-        const seenInBatch = new Set<string>();
-        const filtered: Array<Record<string, unknown>> = [];
-        for (const item of unwrappedItems as Array<Record<string, unknown>>) {
-          const keyVal = item && typeof item === 'object' ? String(item[keyField] ?? '').trim() : '';
-          if (!keyVal) {
-            missingKeyCount++;
-            filtered.push(item);
-            continue;
+        if (keyField || existingRowSignatures.size > 0) {
+          const seenInBatch = new Set<string>();
+          const seenRowSigsInBatch = new Set<string>();
+          const filtered: unknown[] = [];
+
+          for (const item of unwrappedItems) {
+            const candidateRows = normalizeRowsTo2DArray([item], cfg.escapeFormulaInjection, cfg.columnOrder);
+            const rowSig = candidateRows[0] ? buildRowSignature(candidateRows[0]) : '';
+
+            if (keyField) {
+              const keyVal =
+                item && typeof item === 'object' && !Array.isArray(item)
+                  ? String(getObjectFieldWithAliases(item as Record<string, unknown>, keyField) ?? '').trim()
+                  : '';
+
+              if (keyVal && existingKeys.has(keyVal)) {
+                skippedCount++;
+                skippedInSheet++;
+                continue;
+              }
+              if (keyVal && seenInBatch.has(keyVal)) {
+                skippedCount++;
+                skippedInBatch++;
+                continue;
+              }
+              // Fall back to full-row comparison if dedupe key column is missing/empty in sheet or missing on item
+              if ((!keyVal || keyColIdx < 0 || existingHasMissingKeyCells) && rowSig) {
+                if (existingRowSignatures.has(rowSig)) {
+                  skippedCount++;
+                  skippedInSheet++;
+                  continue;
+                }
+                if (seenRowSigsInBatch.has(rowSig)) {
+                  skippedCount++;
+                  skippedInBatch++;
+                  continue;
+                }
+              }
+
+              if (!keyVal) {
+                missingKeyCount++;
+              } else {
+                seenInBatch.add(keyVal);
+                newUniqueKeys.push(keyVal);
+              }
+              if (rowSig) seenRowSigsInBatch.add(rowSig);
+              filtered.push(item);
+            } else if (rowSig && existingRowSignatures.size > 0) {
+              // No dedupeKeyField configured, but sheet already has rows -> compare full rows to prevent exact duplicates on rerun
+              if (existingRowSignatures.has(rowSig)) {
+                skippedCount++;
+                skippedInSheet++;
+                continue;
+              }
+              if (seenRowSigsInBatch.has(rowSig)) {
+                skippedCount++;
+                skippedInBatch++;
+                continue;
+              }
+              seenRowSigsInBatch.add(rowSig);
+              filtered.push(item);
+            } else {
+              filtered.push(item);
+            }
           }
-          if (existingKeys.has(keyVal)) {
-            skippedCount++;
-            skippedInSheet++;
-            continue;
-          }
-          if (seenInBatch.has(keyVal)) {
-            skippedCount++;
-            skippedInBatch++;
-            continue;
-          }
-          seenInBatch.add(keyVal);
-          newUniqueKeys.push(keyVal);
-          filtered.push(item);
+          itemsToWrite = filtered;
         }
-        itemsToWrite = filtered;
-        void liveSheetReadSucceeded;
       }
 
       const rows = normalizeRowsTo2DArray(
@@ -486,11 +841,65 @@ export async function executeGoogleSheetsNode(
         cfg.columnOrder,
       );
 
+      const inferredObjHeaders =
+        explicitCols.length > 0
+          ? explicitCols
+          : Array.isArray(unwrappedItems) &&
+              unwrappedItems.length > 0 &&
+              typeof unwrappedItems[0] === 'object' &&
+              unwrappedItems[0] !== null &&
+              !Array.isArray(unwrappedItems[0])
+            ? Object.keys(unwrappedItems[0] as Record<string, unknown>)
+            : [];
+
       if (rows.length === 0) {
         if (totalFetched > 0 && skippedCount === 0) {
           throw new PermanentNodeError(
             `Google Sheets write aborted: ${totalFetched} input record(s) produced 0 writable rows.`,
           );
+        }
+        // Repair formatting on existing rows even when all incoming rows were skipped as duplicates
+        if (skippedCount > 0 && cachedSheetRows && cachedSheetRows.length > 1) {
+          try {
+            const targetSheetName = extractSheetName(range);
+            let sheetId = preResolvedSheetId;
+            let hasBasicFilter = preResolvedHasBasicFilter;
+            if (typeof sheetId !== 'number') {
+              const meta = await callSheets(
+                `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(sheetId,title),basicFilter)`,
+              );
+              const sheetsList = (Array.isArray(meta.sheets) ? meta.sheets : []) as Array<{
+                properties?: { sheetId?: number; title?: string };
+                basicFilter?: unknown;
+              }>;
+              const matchedSheet = targetSheetName
+                ? sheetsList.find((s) => s.properties?.title === targetSheetName) ??
+                  sheetsList.find((s) => s.properties?.title?.toLowerCase() === targetSheetName.toLowerCase())
+                : sheetsList[0];
+              sheetId = matchedSheet?.properties?.sheetId;
+              hasBasicFilter = Boolean(matchedSheet?.basicFilter);
+            }
+            if (typeof sheetId === 'number') {
+              const existingHeaders = (cachedSheetRows[0] ?? inferredObjHeaders).map((c, i) =>
+                String(c || `Column ${i + 1}`),
+              );
+              const requests = buildGoogleSheetsFormattingRequests({
+                sheetId,
+                headers: existingHeaders.length > 0 ? existingHeaders : ['Column 1'],
+                endRowIndex: Math.max(findLastNonEmptyRow(cachedSheetRows), 2),
+                hasBasicFilter,
+                insertHeaderRowAtTop: false,
+              });
+              await callSheets(
+                `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+                'POST',
+                { requests },
+                true,
+              );
+            }
+          } catch {
+            // Non-fatal formatting repair on no-op rerun
+          }
         }
         return {
           output: {
@@ -512,26 +921,20 @@ export async function executeGoogleSheetsNode(
         };
       }
 
-      if (cachedSheetRows === null && (cfg.includeHeaders || cfg.insertionMode === 'first_empty_row')) {
-        try {
-          const sheetCheck = await callSheets(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-          );
-          cachedSheetRows = (Array.isArray(sheetCheck.values) ? sheetCheck.values : []) as unknown[][];
-        } catch {
-          cachedSheetRows = [];
-        }
-      }
-
+      const shouldEnsureHeader = explicitCols.length > 0 || cfg.includeHeaders;
       let finalRows = rows;
-      if (cfg.includeHeaders && explicitCols.length > 0) {
-        const nonEmptyHeaderCheck = findLastNonEmptyRow(cachedSheetRows ?? []);
-        if (nonEmptyHeaderCheck === 0) {
-          finalRows = [explicitCols, ...rows];
+      if (shouldEnsureHeader && inferredObjHeaders.length > 0) {
+        // Only write header if the tab is completely empty (row 1 has no non-empty cells)
+        const nonEmptyCount = findLastNonEmptyRow(cachedSheetRows ?? []);
+        const row1HasHeader =
+          Array.isArray(cachedSheetRows?.[0]) &&
+          cachedSheetRows[0]!.some((c) => c !== undefined && c !== null && String(c).trim() !== '');
+        if (nonEmptyCount === 0 && !row1HasHeader) {
+          finalRows = [inferredObjHeaders, ...rows];
         }
       }
 
-      const effectiveInputOption = cfg.valueInputOption === 'USER_ENTERED' ? 'RAW' : cfg.valueInputOption;
+      const effectiveInputOption = cfg.valueInputOption;
       let targetRange = range;
       let result: Record<string, unknown>;
 
@@ -611,6 +1014,72 @@ export async function executeGoogleSheetsNode(
         }
       }
 
+      let formattingApplied = false;
+      let formattingError: string | undefined;
+      try {
+        const targetSheetName = extractSheetName(range);
+        let sheetId = preResolvedSheetId;
+        let hasBasicFilter = preResolvedHasBasicFilter;
+
+        if (typeof sheetId !== 'number') {
+          const meta = await callSheets(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(sheetId,title),basicFilter)`,
+          );
+          const sheetsList = (Array.isArray(meta.sheets) ? meta.sheets : []) as Array<{
+            properties?: { sheetId?: number; title?: string };
+            basicFilter?: unknown;
+          }>;
+          const matchedSheet = targetSheetName
+            ? sheetsList.find((s) => s.properties?.title === targetSheetName) ??
+              sheetsList.find((s) => s.properties?.title?.toLowerCase() === targetSheetName.toLowerCase())
+            : sheetsList[0];
+
+          sheetId = matchedSheet?.properties?.sheetId;
+          hasBasicFilter = Boolean(matchedSheet?.basicFilter);
+        }
+
+        if (typeof sheetId !== 'number') {
+          throw new Error(
+            targetSheetName
+              ? `Could not resolve sheetId for target sheet "${targetSheetName}".`
+              : 'Could not resolve sheetId from spreadsheet metadata.',
+          );
+        }
+
+        const headersForFormatting =
+          cachedSheetRows?.[0] && cachedSheetRows[0].some((c) => String(c ?? '').trim() !== '')
+            ? cachedSheetRows[0].map((c, i) => String(c || `Column ${i + 1}`))
+            : inferredObjHeaders.length > 0
+              ? inferredObjHeaders
+              : Array.from({ length: finalRows[0]?.length ?? 1 }, (_, i) => `Column ${i + 1}`);
+        const parsedUpdated = parseA1Range(actualUpdatedRange);
+        const existingLastRow = findLastNonEmptyRow(cachedSheetRows ?? []);
+        const estimatedEndRow = Math.max(
+          parsedUpdated.endRow ?? finalRows.length + 1,
+          existingLastRow + finalRows.length,
+          2,
+        );
+
+        const requests = buildGoogleSheetsFormattingRequests({
+          sheetId,
+          headers: headersForFormatting,
+          endRowIndex: estimatedEndRow,
+          hasBasicFilter,
+          insertHeaderRowAtTop: false,
+        });
+
+        await callSheets(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+          'POST',
+          { requests },
+          true,
+        );
+
+        formattingApplied = true;
+      } catch (err) {
+        formattingError = err instanceof Error ? err.message : String(err);
+      }
+
       return {
         output: {
           updatedRange: actualUpdatedRange,
@@ -618,6 +1087,9 @@ export async function executeGoogleSheetsNode(
           insertionMode: cfg.insertionMode,
           verified,
           verifiedRowCount,
+          formattingApplied,
+          ...(tabAutoCreated ? { tabCreated: true } : {}),
+          ...(formattingError ? { formattingError } : {}),
           skippedInSheet,
           skippedInBatch,
           missingKeyCount,
@@ -630,6 +1102,15 @@ export async function executeGoogleSheetsNode(
           },
         },
         logs: [
+          ...(tabAutoCreated
+            ? [
+                {
+                  level: 'info' as const,
+                  message: `Created missing sheet tab "${targetSheetNamePre}".`,
+                  timestamp: new Date().toISOString(),
+                },
+              ]
+            : []),
           ...(missingKeyCount > 0
             ? [
                 {
@@ -644,6 +1125,17 @@ export async function executeGoogleSheetsNode(
             message: `Wrote ${inserted} row(s) to ${actualUpdatedRange} via ${cfg.insertionMode} (skipped ${skippedCount} duplicate(s), verified=${verified})`,
             timestamp: new Date().toISOString(),
           },
+          formattingApplied
+            ? {
+                level: 'info' as const,
+                message: `Applied automatic formatting to "${extractSheetName(range) ?? 'default sheet'}" (header, freeze, column widths, text wrap, filter).`,
+                timestamp: new Date().toISOString(),
+              }
+            : {
+                level: 'warn' as const,
+                message: `Rows were written (${inserted} row(s) to ${actualUpdatedRange}), but automatic sheet formatting failed: ${formattingError}`,
+                timestamp: new Date().toISOString(),
+              },
         ],
       };
     }
@@ -652,7 +1144,7 @@ export async function executeGoogleSheetsNode(
       const cfg = GoogleSheetsUpdateRowsConfigSchema.parse(rawConfig);
       const spreadsheetId = extractSpreadsheetId(resolveTemplateString(cfg.spreadsheetIdOrUrl, scope));
       if (!spreadsheetId) throw new PermanentNodeError('Spreadsheet ID or URL is required.');
-      const range = resolveTemplateString(cfg.range, scope).trim();
+      const range = quoteSheetRangeIfNeeded(resolveTemplateString(cfg.range, scope).trim());
       const resolvedValues = resolveExpressionValue(cfg.valuesJson, scope);
       if (resolvedValues === undefined || resolvedValues === null || resolvedValues === '') {
         throw new PermanentNodeError(

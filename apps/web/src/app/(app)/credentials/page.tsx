@@ -116,8 +116,9 @@ export default function CredentialsPage() {
 
   async function handleStartOAuth(targetProvider: string) {
     if (!activeWorkspace) return;
+    const originParam = encodeURIComponent(window.location.origin);
     const res = await fetch(
-      `/api/backend/workspaces/${activeWorkspace.id}/oauth/${targetProvider}/start`,
+      `/api/backend/workspaces/${activeWorkspace.id}/oauth/${targetProvider}/start?redirectOrigin=${originParam}`,
       { cache: 'no-store' },
     );
     const body = (await res.json()) as { authorizeUrl?: string; error?: { message?: string } };

@@ -53,6 +53,10 @@ import {
   type WorkflowNode,
 } from '@flowforge/shared';
 import {
+  CredentialSetupModal,
+  type RequiredCredentialNeed,
+} from '@/components/editor/credential-setup-modal';
+import {
   DoctorModal,
   SimulationModal,
   type ExplainerReport,
@@ -208,6 +212,9 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [activeExecutionId, setActiveExecutionId] = React.useState<string | null>(null);
   const [isRunning, setIsRunning] = React.useState(false);
   const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
+  const [credModalOpen, setCredModalOpen] = React.useState(false);
+  const [credNeeds, setCredNeeds] = React.useState<RequiredCredentialNeed[]>([]);
+  const [serverGeminiConfigured, setServerGeminiConfigured] = React.useState(false);
   const [writeConfirmOpen, setWriteConfirmOpen] = React.useState(false);
   const [aiModalOpen, setAiModalOpen] = React.useState(false);
   const [simModalOpen, setSimModalOpen] = React.useState(false);
@@ -286,18 +293,28 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     if (!activeWorkspaceId) return;
     setLoading(true);
     try {
-      const [wfRes, credRes] = await Promise.all([
+      const [wfRes, credRes, aiStatusRes] = await Promise.all([
         fetch(`/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`, {
           cache: 'no-store',
         }),
         fetch(`/api/backend/workspaces/${activeWorkspaceId}/credentials`, {
           cache: 'no-store',
         }),
+        fetch(`/api/backend/workspaces/${activeWorkspaceId}/ai/status`, {
+          cache: 'no-store',
+        }),
       ]);
 
+      if (aiStatusRes.ok) {
+        const aiBody = (await aiStatusRes.json()) as { serverKeyConfigured?: boolean };
+        setServerGeminiConfigured(Boolean(aiBody.serverKeyConfigured));
+      }
+
+      let loadedCredentials: CredentialOption[] = [];
       if (credRes.ok) {
         const cBody = (await credRes.json()) as { credentials: CredentialOption[] };
-        setCredentials(cBody.credentials);
+        loadedCredentials = cBody.credentials;
+        setCredentials(loadedCredentials);
       }
 
       if (!wfRes.ok) {
@@ -315,8 +332,35 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       setVersions(wf.versions);
 
       const initialGraph = wf.draftGraphJson ?? wf.versions[0]?.graphJson ?? { nodes: [], edges: [] };
-      const initNodes = Array.isArray(initialGraph.nodes) ? initialGraph.nodes : [];
+      let initNodes = Array.isArray(initialGraph.nodes) ? initialGraph.nodes : [];
       const initEdges = Array.isArray(initialGraph.edges) ? initialGraph.edges : [];
+
+      // If user just returned from OAuth connect/reconnect in this workflow, auto-attach matching healthy credential
+      if (typeof window !== 'undefined') {
+        const urlParams = new URLSearchParams(window.location.search);
+        const justConnected = urlParams.get('connected');
+        const oauthErr = urlParams.get('oauth_error');
+        if (justConnected) {
+          const healthyMatch = loadedCredentials.find(
+            (c) => c.provider === justConnected && c.healthStatus === 'HEALTHY',
+          );
+          if (healthyMatch) {
+            initNodes = initNodes.map((n) => {
+              const def = getNodeDefinition(n.type);
+              if (def?.requiresCredential && def.credentialProvider === justConnected) {
+                return { ...n, credentialId: healthyMatch.id };
+              }
+              return n;
+            });
+          }
+          toast(`Connected ${justConnected} account — ready to run!`, 'success');
+          window.history.replaceState({}, '', window.location.pathname);
+        } else if (oauthErr) {
+          toast(`Account connection issue: ${oauthErr}`, 'error');
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }
+
       const initVal = validateWorkflowGraph(initNodes, initEdges);
 
       skipNextAutoSaveRef.current = true;
@@ -357,6 +401,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               revision: revisionRef.current,
+              autosave: true,
               name: workflowName.trim() || 'Untitled Workflow',
               description: workflowDesc,
               privacyMode,
@@ -379,8 +424,18 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         if (seq !== saveSeqRef.current) return;
 
         if (res.status === 409) {
+          const errBody = (await res.json().catch(() => ({}))) as {
+            error?: { details?: { serverRevision?: number; multiUserConflict?: boolean } };
+          };
+          const details = errBody.error?.details;
+          if (!details?.multiUserConflict && typeof details?.serverRevision === 'number' && attempt < 1) {
+            revisionRef.current = details.serverRevision;
+            setRevision(details.serverRevision);
+            void persistDraft(attempt + 1);
+            return;
+          }
           setSaveState('conflict');
-          toast('Revision conflict: workflow modified elsewhere', 'error');
+          toast('Revision conflict: workflow modified by another user', 'error');
           return;
         }
 
@@ -388,9 +443,15 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           throw new Error(`HTTP ${res.status}`);
         }
 
-        const data = (await res.json()) as { workflow: { revision: number } };
+        const data = (await res.json()) as {
+          workflow: { revision: number };
+          selfHealing?: { healed: boolean; summary: string };
+        };
         setRevision(data.workflow.revision);
         setSaveState('saved');
+        if (data.selfHealing?.healed && data.selfHealing.summary) {
+          toast(data.selfHealing.summary, 'success');
+        }
       } catch {
         if (seq !== saveSeqRef.current) return;
         if (attempt < 2) {
@@ -876,9 +937,22 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         },
       );
       if (res.ok) {
-        const body = (await res.json()) as { simulation: SimulationReport };
+        const body = (await res.json()) as {
+          simulation: SimulationReport & {
+            workflowRevision?: number;
+            selfHealing?: { healed: boolean; summary: string };
+          };
+        };
+        const nextRev = body.simulation.workflowRevision ?? revision;
+        if (typeof body.simulation.workflowRevision === 'number') {
+          revisionRef.current = body.simulation.workflowRevision;
+          setRevision(body.simulation.workflowRevision);
+        }
         setSimResult(body.simulation);
-        setSimResultRevision(revision);
+        setSimResultRevision(nextRev);
+        if (body.simulation.selfHealing?.healed && body.simulation.selfHealing.summary) {
+          toast(body.simulation.selfHealing.summary, 'success');
+        }
       } else {
         toast('Simulation failed to start.', 'error');
       }
@@ -975,7 +1049,53 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     toast('Applied AI repair to draft. Review and save when ready.', 'success');
   }
 
-  async function executeWorkflowRun(skipConfirm = false) {
+  function findCredentialNeeds(): RequiredCredentialNeed[] {
+    const needs: RequiredCredentialNeed[] = [];
+    for (const n of currentGraph.nodes) {
+      const def = getNodeDefinition(n.type);
+      if (!def?.requiresCredential || !def.credentialProvider) continue;
+      const provider = def.credentialProvider;
+      const attached = n.credentialId ? credentials.find((c) => c.id === n.credentialId) : undefined;
+      const healthyFallback = credentials.find(
+        (c) => c.provider === provider && (!c.healthStatus || c.healthStatus === 'HEALTHY'),
+      );
+
+      if (!attached) {
+        // AI Text Processor can automatically run on Default (Server) Gemini key when configured
+        if (n.type === 'ai_text_processor' && (serverGeminiConfigured || healthyFallback)) {
+          continue;
+        }
+        needs.push({
+          nodeId: n.id,
+          nodeLabel: n.label,
+          provider,
+          reason: `The "${n.label}" step needs access to your ${provider.replace('_', ' ')} account.`,
+          status: 'missing',
+          statusMessage: 'No account or key is attached to this step yet.',
+          existingHealthyCredentialId: healthyFallback?.id,
+          existingHealthyCredentialName: healthyFallback?.name,
+        });
+      } else if (attached.healthStatus && attached.healthStatus !== 'HEALTHY') {
+        needs.push({
+          nodeId: n.id,
+          nodeLabel: n.label,
+          provider,
+          reason: `The "${n.label}" step uses "${attached.name}", which needs attention.`,
+          status: attached.healthStatus === 'EXPIRED' || attached.healthStatus === 'REVOKED' ? 'expired' : 'unhealthy',
+          statusMessage:
+            attached.lastError ||
+            `Connection status is ${attached.healthStatus}. Reconnect to refresh permissions.`,
+          existingHealthyCredentialId:
+            healthyFallback && healthyFallback.id !== attached.id ? healthyFallback.id : undefined,
+          existingHealthyCredentialName:
+            healthyFallback && healthyFallback.id !== attached.id ? healthyFallback.name : undefined,
+        });
+      }
+    }
+    return needs;
+  }
+
+  async function executeWorkflowRun(skipConfirm = false, bypassCredentialPrompt = false) {
     if (!activeWorkspaceId || readOnly) return;
     if (!validation.valid) {
       setBottomOpen(true);
@@ -983,12 +1103,13 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       return;
     }
 
-    const missingCredNode = currentGraph.nodes.find(
-      (n) => n.type === 'ai_text_processor' && !n.credentialId,
-    );
-    if (missingCredNode) {
-      toast(`"${missingCredNode.label}" requires a Gemini credential.`, 'error');
-      return;
+    if (!bypassCredentialPrompt) {
+      const needs = findCredentialNeeds();
+      if (needs.length > 0) {
+        setCredNeeds(needs);
+        setCredModalOpen(true);
+        return;
+      }
     }
 
     const hasExternalWrite = currentGraph.nodes.some(
@@ -1034,7 +1155,17 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       return;
     }
 
-    const body = (await res.json()) as { execution: { id: string } };
+    const body = (await res.json()) as {
+      execution: { id: string };
+      selfHealing?: { healed: boolean; summary: string };
+    };
+    if (body.selfHealing?.healed && body.selfHealing.summary) {
+      toast(body.selfHealing.summary, 'success');
+      setExecLogs((prev) => [
+        ...prev,
+        { id: `self-heal-${Date.now()}`, text: `[self-heal] ${body.selfHealing!.summary}` },
+      ]);
+    }
     setActiveExecutionId(body.execution.id);
   }
 
@@ -1131,7 +1262,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               setBottomOpen(true);
               toast(
                 validation.executionReady
-                  ? 'Workflow graph is valid and ready for Phase 4 execution.'
+                  ? 'Workflow graph is valid and ready to run.'
                   : `Found ${validation.issues.length} validation issue(s).`,
                 validation.valid ? 'success' : 'error',
               );
@@ -1639,6 +1770,38 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         onRequestRepair={(consent) => void handleRequestRepair(consent)}
         onApplyRepair={handleApplyRepair}
       />
+
+      {activeWorkspaceId && (
+        <CredentialSetupModal
+          open={credModalOpen}
+          onClose={() => setCredModalOpen(false)}
+          workspaceId={activeWorkspaceId}
+          needs={credNeeds}
+          onBeforeOAuthRedirect={async () => {
+            await persistDraft();
+          }}
+          onAttachCredential={(targetNodeId, credId) => {
+            const nextNodes = currentGraph.nodes.map((n) =>
+              n.id === targetNodeId ? { ...n, credentialId: credId } : n,
+            );
+            applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+            setCredNeeds((prev) => prev.filter((item) => item.nodeId !== targetNodeId));
+            void fetch(`/api/backend/workspaces/${activeWorkspaceId}/credentials`, {
+              cache: 'no-store',
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((b: { credentials?: CredentialOption[] } | null) => {
+                if (b?.credentials) setCredentials(b.credentials);
+              });
+          }}
+          onAllResolved={() => {
+            setCredModalOpen(false);
+            setTimeout(() => {
+              void executeWorkflowRun(false, true);
+            }, 150);
+          }}
+        />
+      )}
     </div>
   );
 }

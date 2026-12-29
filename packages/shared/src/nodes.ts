@@ -272,7 +272,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { label: 'HMAC Signature', value: 'hmac_signature' },
           { label: 'None (Public)', value: 'none' },
         ],
-        helperText: 'Webhook endpoint activation is unavailable until Phase 4.',
+        helperText: 'Webhook endpoint activates automatically when this workflow is activated.',
       },
     ],
     executionAvailable: true,

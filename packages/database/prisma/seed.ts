@@ -31,7 +31,7 @@ const OFFICIAL_TEMPLATES = [
           category: 'action',
           label: 'Fetch Listings API',
           position: { x: 360, y: 120 },
-          config: { method: 'GET', url: 'https://api.example.com/internships', timeoutMs: 10000, retries: 2 },
+          config: { method: 'GET', url: '', timeoutMs: 10000, retries: 2 },
         },
         {
           id: 'l1',
@@ -608,10 +608,14 @@ async function main() {
     });
   }
 
+  const shouldSeedDemoUser =
+    process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO_USER === 'true';
   const demoEmail = 'demo@flowforge.local';
-  const existingUser = await prisma.user.findUnique({ where: { email: demoEmail } });
+  const existingUser = shouldSeedDemoUser
+    ? await prisma.user.findUnique({ where: { email: demoEmail } })
+    : { id: 'skip-in-prod' };
 
-  if (!existingUser) {
+  if (shouldSeedDemoUser && !existingUser) {
     const passwordHash = await bcrypt.hash('FlowForgeDemo123!', 12);
     const user = await prisma.user.create({
       data: {

@@ -1,6 +1,6 @@
 import type { WorkflowEdge, WorkflowNode } from './schemas.js';
 import { getNodeDefinition } from './nodes.js';
-import { isUnsafePathSyntax } from './mapping.js';
+import { getKnownUpstreamSample, isUnsafePathSyntax } from './mapping.js';
 
 export interface ValidationIssue {
   severity: 'error' | 'warning';
@@ -302,16 +302,194 @@ export function validateWorkflowGraph(
     gmail_search_messages: 'messages',
     google_sheets_get_rows: 'rows',
     google_sheets_find_rows: 'matches',
+    data_generator: 'records',
   };
+
+  function getKnownUpstreamSchema(startNodeId: string): {
+    arrayField?: string;
+    itemFields: Set<string>;
+    rootFields: Set<string>;
+  } | null {
+    const visited = new Set<string>();
+    const queue = [...(incomingByTarget.get(startNodeId) ?? [])];
+    while (queue.length > 0) {
+      const upId = queue.shift()!;
+      if (visited.has(upId)) continue;
+      visited.add(upId);
+      const up = nodeMap.get(upId);
+      if (!up) continue;
+
+      if (up.type === 'data_transform') {
+        try {
+          const mappings = JSON.parse(String((up.config as { mappingsJson?: string })?.mappingsJson ?? '{}'));
+          if (mappings && typeof mappings === 'object' && !Array.isArray(mappings)) {
+            const keys = Object.keys(mappings as Record<string, unknown>);
+            if (keys.length > 0) {
+              return { itemFields: new Set(keys), rootFields: new Set(keys) };
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (up.type === 'data_generator') {
+        try {
+          const fields = JSON.parse(String((up.config as { fieldsJson?: string })?.fieldsJson ?? '[]'));
+          if (Array.isArray(fields) && fields.length > 0) {
+            const itemFields = new Set(
+              fields.map((f) => String((f as { name?: string })?.name ?? '').trim()).filter(Boolean),
+            );
+            return { arrayField: 'records', itemFields, rootFields: new Set(['records', 'count', 'batchSize']) };
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const sample = getKnownUpstreamSample(up.type);
+      if (sample && typeof sample === 'object' && !Array.isArray(sample)) {
+        const rec = sample as Record<string, unknown>;
+        const rootFields = new Set(Object.keys(rec));
+        const arrayField = KNOWN_ARRAY_OUTPUT_FIELD[up.type];
+        const arrVal = arrayField ? rec[arrayField] : undefined;
+        if (Array.isArray(arrVal) && arrVal[0] && typeof arrVal[0] === 'object') {
+          return {
+            arrayField,
+            itemFields: new Set(Object.keys(arrVal[0] as Record<string, unknown>)),
+            rootFields,
+          };
+        }
+        if (rootFields.size > 0) {
+          return { itemFields: rootFields, rootFields };
+        }
+      }
+
+      if (up.type === 'assert_data' || up.type === 'delay' || up.type === 'filter') {
+        for (const prevId of incomingByTarget.get(up.id) ?? []) {
+          queue.push(prevId);
+        }
+      }
+    }
+    return null;
+  }
 
   for (const node of nodes) {
     const upstreamIds = incomingByTarget.get(node.id) ?? [];
     const upstreamNodes = upstreamIds
       .map((id) => nodeMap.get(id))
       .filter((n): n is WorkflowNode => Boolean(n));
+    const upstreamSchema = getKnownUpstreamSchema(node.id);
+
+    // Check for unbalanced {{ }} template expressions, unresolvable node references, and placeholder values
+    const cfgObj = (node.config ?? {}) as Record<string, unknown>;
+    const def = getNodeDefinition(node.type);
+
+    if (def?.requiresCredential && def.credentialProvider && !node.credentialId) {
+      issues.push({
+        severity: 'warning',
+        code: 'MISSING_CREDENTIAL',
+        message: `Node "${node.label}" requires a connected ${def.credentialProvider.replace('_', ' ')} credential.`,
+        nodeId: node.id,
+      });
+    }
+
+    if (node.type === 'gmail_create_draft' || node.type === 'gmail_send_message') {
+      if (!String(cfgObj.to ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" is missing a recipient email address ("to").`,
+          nodeId: node.id,
+        });
+      }
+      if (!String(cfgObj.subject ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" is missing an email subject ("subject").`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    for (const [cfgKey, cfgVal] of Object.entries(cfgObj)) {
+      if (typeof cfgVal === 'string') {
+        const trimmedVal = cfgVal.trim();
+        const openCount = (cfgVal.match(/\{\{/g) ?? []).length;
+        const closeCount = (cfgVal.match(/\}\}/g) ?? []).length;
+        if (openCount !== closeCount) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_EXPRESSION',
+            message: `Node "${node.label}" field "${cfgKey}" has an unclosed or invalid template expression.`,
+            nodeId: node.id,
+          });
+        }
+
+        // Detect explicit placeholder tokens such as YOUR_SPREADSHEET_ID or <placeholder>
+        if (/^(?:YOUR_|<[^>]+>|placeholder|spreadsheet[_-]?id)$/i.test(trimmedVal)) {
+          issues.push({
+            severity: 'warning',
+            code: 'PLACEHOLDER_VALUE',
+            message: `Node "${node.label}" field "${cfgKey}" still uses a placeholder value ("${trimmedVal.slice(0, 60)}"). Replace it with a real value.`,
+            nodeId: node.id,
+          });
+        }
+
+        // Detect unresolvable {{...}} expressions like {{n4.spreadsheetId}} (missing nodes. prefix) or unknown node IDs
+        const exprMatches = trimmedVal.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g);
+        for (const m of exprMatches) {
+          const expr = m[1]?.trim() ?? '';
+          if (!expr) continue;
+          const segments = expr.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
+          const rootSeg = segments[0];
+          if (!rootSeg) continue;
+
+          if (rootSeg !== 'input' && rootSeg !== 'trigger' && rootSeg !== 'execution' && rootSeg !== 'nodes') {
+            issues.push({
+              severity: 'error',
+              code: 'UNRESOLVABLE_EXPRESSION',
+              message: nodeMap.has(rootSeg)
+                ? `Node "${node.label}" expression "{{${expr}}}" is missing the "nodes." prefix. Use "{{nodes.${expr}}}".`
+                : `Node "${node.label}" expression "{{${expr}}}" references unknown root "${rootSeg}".`,
+              nodeId: node.id,
+            });
+          } else if (rootSeg === 'nodes') {
+            const targetId = segments[1];
+            if (!targetId || !nodeMap.has(targetId)) {
+              issues.push({
+                severity: 'error',
+                code: 'UNRESOLVABLE_EXPRESSION',
+                message: `Node "${node.label}" expression "{{${expr}}}" references missing node "${targetId ?? ''}".`,
+                nodeId: node.id,
+              });
+            } else {
+              const targetNode = nodeMap.get(targetId)!;
+              const sample = getKnownUpstreamSample(targetNode.type);
+              const fieldSeg = segments[2] === 'output' ? segments[3] : segments[2];
+              if (
+                fieldSeg &&
+                sample &&
+                typeof sample === 'object' &&
+                !Array.isArray(sample) &&
+                Object.keys(sample as object).length > 0 &&
+                !(fieldSeg in (sample as Record<string, unknown>))
+              ) {
+                issues.push({
+                  severity: 'warning',
+                  code: 'UNRESOLVABLE_EXPRESSION',
+                  message: `Node "${node.label}" expression "{{${expr}}}" references field "${fieldSeg}" which "${targetNode.label}" does not output.`,
+                  nodeId: node.id,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
 
     // Validate plain path fields do not contain {{...}} template or $ JSONPath syntax
-    const cfgObj = (node.config ?? {}) as Record<string, unknown>;
     for (const pathField of ['arrayPath', 'inputField', 'uniqueField', 'dedupeKeyField', 'field', 'nextCursorPath']) {
       const rawVal = cfgObj[pathField];
       if (typeof rawVal === 'string' && rawVal.trim()) {
@@ -334,9 +512,20 @@ export function validateWorkflowGraph(
     if (node.type === 'data_transform') {
       const cfg = (node.config ?? {}) as { mappingsJson?: string; arrayPath?: string };
       const mappingsText = String(cfg.mappingsJson ?? '');
+      const arrayPath = String(cfg.arrayPath ?? '').trim();
+
+      if (upstreamSchema?.arrayField && arrayPath && !upstreamSchema.rootFields.has(arrayPath)) {
+        issues.push({
+          severity: 'warning',
+          code: 'WRONG_ARRAY_PATH',
+          message: `Node "${node.label}" sets arrayPath to "${arrayPath}", but upstream outputs "${upstreamSchema.arrayField}".`,
+          nodeId: node.id,
+        });
+      }
+
       for (const up of upstreamNodes) {
         const expectedField = KNOWN_ARRAY_OUTPUT_FIELD[up.type];
-        if (expectedField && mappingsText.includes('$.records')) {
+        if (expectedField && expectedField !== 'records' && mappingsText.includes('$.records')) {
           issues.push({
             severity: 'warning',
             code: 'INCOMPATIBLE_FIELD_PATH',
@@ -345,15 +534,77 @@ export function validateWorkflowGraph(
           });
         }
       }
+
+      if (upstreamSchema && mappingsText.trim()) {
+        try {
+          const parsedMappings = JSON.parse(mappingsText) as Record<string, unknown>;
+          if (parsedMappings && typeof parsedMappings === 'object' && !Array.isArray(parsedMappings)) {
+            for (const [targetCol, expr] of Object.entries(parsedMappings)) {
+              if (typeof expr !== 'string') continue;
+              const fieldMatch = /^\$\.(?:[a-zA-Z0-9_]+(?:\[\*\])?\.)?([a-zA-Z0-9_]+)$/.exec(expr.trim());
+              if (fieldMatch?.[1] && !upstreamSchema.itemFields.has(fieldMatch[1]) && !upstreamSchema.rootFields.has(fieldMatch[1])) {
+                issues.push({
+                  severity: 'warning',
+                  code: 'INCOMPATIBLE_FIELD_PATH',
+                  message: `Node "${node.label}" maps "${targetCol}" from missing upstream field "${fieldMatch[1]}".`,
+                  nodeId: node.id,
+                });
+              }
+            }
+          }
+        } catch {
+          // ignore JSON parse errors (handled by schema/doctor)
+        }
+      }
+    }
+
+    if (node.type === 'filter') {
+      const filterField = String(cfgObj.field ?? '').trim();
+      if (filterField && upstreamSchema && !upstreamSchema.itemFields.has(filterField) && !upstreamSchema.rootFields.has(filterField)) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_UPSTREAM_FIELD',
+          message: `Node "${node.label}" filters by "${filterField}", which is not in upstream output fields.`,
+          nodeId: node.id,
+        });
+      }
     }
 
     if (node.type === 'assert_data') {
       const cfg = (node.config ?? {}) as {
         expectedCount?: number;
         minCount?: number;
+        requiredFields?: string;
+        uniqueField?: string;
       };
       const expectedCount = Number(cfg.expectedCount ?? -1);
       const minCount = Number(cfg.minCount ?? -1);
+
+      if (upstreamSchema) {
+        const reqFields = String(cfg.requiredFields ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const rf of reqFields) {
+          if (!upstreamSchema.itemFields.has(rf)) {
+            issues.push({
+              severity: 'warning',
+              code: 'MISSING_UPSTREAM_FIELD',
+              message: `Node "${node.label}" requires field "${rf}", which does not exist in upstream output.`,
+              nodeId: node.id,
+            });
+          }
+        }
+        const uniqueField = String(cfg.uniqueField ?? '').trim();
+        if (uniqueField && !upstreamSchema.itemFields.has(uniqueField)) {
+          issues.push({
+            severity: 'warning',
+            code: 'MISSING_UPSTREAM_FIELD',
+            message: `Node "${node.label}" uniqueField "${uniqueField}" does not exist in upstream output.`,
+            nodeId: node.id,
+          });
+        }
+      }
 
       if (expectedCount >= 0 && minCount >= 0 && expectedCount < minCount) {
         issues.push({
@@ -399,9 +650,62 @@ export function validateWorkflowGraph(
       }
     }
 
+    if (
+      node.type === 'google_sheets_append_rows' ||
+      node.type === 'google_sheets_update_rows' ||
+      node.type === 'google_sheets_get_rows' ||
+      node.type === 'google_sheets_find_rows'
+    ) {
+      const sheetIdStr = String(cfgObj.spreadsheetIdOrUrl ?? '').trim();
+      const hasCreateUpstream = upstreamNodes.some((up) => up.type === 'google_sheets_create_spreadsheet');
+      if (!sheetIdStr && !hasCreateUpstream) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_SPREADSHEET_ID',
+          message: `Node "${node.label}" has no spreadsheetIdOrUrl configured.`,
+          nodeId: node.id,
+        });
+      }
+
+      const rangeStr = String(cfgObj.range ?? '').trim();
+      const bangIdx = rangeStr.indexOf('!');
+      if (bangIdx > 0) {
+        const tabPart = rangeStr.slice(0, bangIdx).trim();
+        if (/\s/.test(tabPart) && !(tabPart.startsWith("'") && tabPart.endsWith("'"))) {
+          issues.push({
+            severity: 'warning',
+            code: 'UNQUOTED_SHEET_RANGE',
+            message: `Node "${node.label}" range "${rangeStr}" contains spaces and must be quoted as '${tabPart}'!${rangeStr.slice(bangIdx + 1)}.`,
+            nodeId: node.id,
+          });
+        }
+      }
+    }
+
     if (node.type === 'google_sheets_append_rows' || node.type === 'google_sheets_update_rows') {
-      const cfg = (node.config ?? {}) as { valuesJson?: string };
+      const cfg = (node.config ?? {}) as { valuesJson?: string; dedupeKeyField?: string };
       const valuesRaw = String(cfg.valuesJson ?? '').trim();
+
+      if (node.type === 'google_sheets_append_rows') {
+        const nonTriggerUpstreams = upstreamNodes.filter((up) => up.category !== 'trigger');
+        if (nonTriggerUpstreams.length > 1 && valuesRaw === '{{input}}') {
+          issues.push({
+            severity: 'warning',
+            code: 'AMBIGUOUS_UPSTREAM_INPUT',
+            message: `Node "${node.label}" receives input from multiple upstream nodes while reading "{{input}}".`,
+            nodeId: node.id,
+          });
+        }
+        const dedupeKey = String(cfg.dedupeKeyField ?? '').trim();
+        if (dedupeKey && upstreamSchema && !upstreamSchema.itemFields.has(dedupeKey)) {
+          issues.push({
+            severity: 'warning',
+            code: 'MISSING_UPSTREAM_FIELD',
+            message: `Node "${node.label}" dedupeKeyField "${dedupeKey}" does not exist in upstream output.`,
+            nodeId: node.id,
+          });
+        }
+      }
       if (!valuesRaw) {
         issues.push({
           severity: 'error',
@@ -428,6 +732,13 @@ export function validateWorkflowGraph(
             nodeId: node.id,
           });
         }
+      } else if (valuesRaw === '{{input}}' && upstreamNodes.some((up) => up.type === 'ai_text_processor')) {
+        issues.push({
+          severity: 'warning',
+          code: 'DATA_MAPPING_MISMATCH',
+          message: `Node "${node.label}" reads "{{input}}" directly from AI Text Processor, which outputs "{ text }" rather than table rows. Add a JSON Parser or Data Transform node first.`,
+          nodeId: node.id,
+        });
       } else if (valuesRaw === '{{input.values}}') {
         for (const up of upstreamNodes) {
           if (up.type === 'data_transform') {

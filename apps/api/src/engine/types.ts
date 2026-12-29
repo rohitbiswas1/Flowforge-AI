@@ -85,6 +85,7 @@ export interface NodeExecutionContext {
   limits: ExecutionLimits;
   nodeOutputs: Record<string, unknown>;
   getCredential: (credentialId: string) => Promise<string>;
+  resolveGeminiKey?: (credentialId?: string) => Promise<{ apiKey: string; source: 'user' | 'default_server' }>;
   log: (level: 'info' | 'warn' | 'debug', message: string) => void;
   saveResult?: (name: string, data: unknown) => void;
 }

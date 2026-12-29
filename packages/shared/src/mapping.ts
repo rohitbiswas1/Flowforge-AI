@@ -106,9 +106,108 @@ export function getKnownUpstreamSample(nodeType: string): unknown {
         count: 1,
       };
     case 'github_list_issues':
-      return { issues: [{ number: 1, title: 'Sample issue', state: 'open', author: 'octocat' }], count: 1 };
+      return {
+        issues: [
+          {
+            id: 1,
+            number: 1,
+            title: 'Sample issue',
+            state: 'open',
+            author: 'octocat',
+            created_at: '2025-01-01T00:00:00Z',
+            html_url: 'https://github.com/owner/repo/issues/1',
+            labels: ['bug'],
+          },
+        ],
+        count: 1,
+      };
+    case 'github_get_repository':
+      return {
+        id: 1,
+        name: 'flowforge-ai',
+        fullName: 'owner/flowforge-ai',
+        description: 'Repository description',
+        private: false,
+        htmlUrl: 'https://github.com/owner/flowforge-ai',
+        defaultBranch: 'main',
+        stargazersCount: 10,
+        openIssuesCount: 1,
+      };
+    case 'github_create_issue':
+      return {
+        id: 1,
+        number: 1,
+        title: 'Created issue',
+        state: 'open',
+        htmlUrl: 'https://github.com/owner/repo/issues/1',
+      };
+    case 'github_list_repositories':
+      return {
+        repositories: [
+          {
+            id: 1,
+            name: 'flowforge-ai',
+            fullName: 'owner/flowforge-ai',
+            private: false,
+            htmlUrl: 'https://github.com/owner/flowforge-ai',
+            defaultBranch: 'main',
+            openIssuesCount: 1,
+          },
+        ],
+        count: 1,
+      };
     case 'github_list_pull_requests':
       return { pullRequests: [{ number: 1, title: 'Sample PR', state: 'open' }], count: 1 };
+    case 'gmail_search_messages':
+      return {
+        messages: [
+          {
+            id: 'msg-1',
+            threadId: 'thr-1',
+            subject: 'Sample subject',
+            from: 'sender@domain.com',
+            date: '2025-01-01T00:00:00Z',
+            snippet: 'Preview',
+          },
+        ],
+        count: 1,
+      };
+    case 'gmail_get_message':
+      return {
+        id: 'msg-1',
+        threadId: 'thr-1',
+        subject: 'Sample subject',
+        from: 'sender@domain.com',
+        to: 'recipient@domain.com',
+        date: '2025-01-01T00:00:00Z',
+        snippet: 'Preview',
+        body: 'Message body',
+      };
+    case 'gmail_create_draft':
+      return {
+        draftId: 'draft-1',
+        messageId: 'msg-1',
+        to: 'recipient@domain.com',
+        subject: 'Sample subject',
+      };
+    case 'gmail_send_message':
+      return {
+        messageId: 'msg-1',
+        threadId: 'thr-1',
+        to: 'recipient@domain.com',
+        subject: 'Sample subject',
+        status: 'sent',
+      };
+    case 'google_sheets_create_spreadsheet':
+      return {
+        spreadsheetId: '1abcXYZ',
+        spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/1abcXYZ',
+        title: 'FlowForge Export',
+      };
+    case 'google_sheets_find_rows':
+      return { matches: [{ __rowNumber: 2, Name: 'Sample' }], count: 1 };
+    case 'google_sheets_update_rows':
+      return { updatedRange: 'Sheet1!A2:C2', updatedRows: 1, updatedCells: 3 };
     case 'data_generator':
       return { records: [{ id: 'REC-1', name: 'Developer 001', date: '2025-01-01' }], count: 1 };
     case 'ai_text_processor':

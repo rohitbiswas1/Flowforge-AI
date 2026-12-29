@@ -40,6 +40,7 @@ const NAV_ITEMS = [
   { href: '/integrations', label: 'Integrations', icon: Plug },
   { href: '/credentials', label: 'Credentials', icon: KeyRound },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { href: '/guide', label: 'How to Use', icon: HelpCircle },
   { href: '/settings', label: 'Settings', icon: Settings },
   { href: '/docs', label: 'Documentation', icon: BookOpen },
 ];

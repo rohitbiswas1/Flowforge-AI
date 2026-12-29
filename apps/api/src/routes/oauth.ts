@@ -1,7 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { encryptSecret, IntegrationStatus, maskSecret, prisma, WorkspaceRole } from '@flowforge/database';
 import { getIntegrationDefinition } from '@flowforge/shared';
-import type { AppEnv } from '../config/env.js';
+import { getAppBaseUrl, type AppEnv } from '../config/env.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
@@ -12,6 +12,58 @@ import {
   createOAuthStateRecord,
   exchangeGoogleCode,
 } from '../integrations/oauth/google.js';
+
+function isSafeOrigin(candidate: string | undefined | null, env: AppEnv): candidate is string {
+  if (!candidate) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (env.NODE_ENV === 'production' && env.ALLOW_INSECURE_LOCAL_PROD !== 'true') {
+      return parsed.origin === getAppBaseUrl(env) || parsed.origin === env.CORS_ORIGIN;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafeRedirectOrigin(req: Request, env: AppEnv): string {
+  const queryOrigin = typeof req.query.redirectOrigin === 'string' ? req.query.redirectOrigin : undefined;
+  const headerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  let refererOrigin: string | undefined;
+  if (typeof req.headers.referer === 'string') {
+    try {
+      refererOrigin = new URL(req.headers.referer).origin;
+    } catch {
+      refererOrigin = undefined;
+    }
+  }
+
+  for (const candidate of [queryOrigin, headerOrigin, refererOrigin]) {
+    if (isSafeOrigin(candidate, env)) {
+      return new URL(candidate).origin;
+    }
+  }
+  return getAppBaseUrl(env);
+}
+
+function resolveSafeRedirectUrl(req: Request, env: AppEnv): string {
+  const origin = resolveSafeRedirectOrigin(req, env);
+  const rawReturnTo = typeof req.query.returnTo === 'string' ? req.query.returnTo.trim() : '';
+  if (rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//')) {
+    return `${origin}${rawReturnTo}`;
+  }
+  return origin;
+}
+
+function buildCallbackRedirectUrl(storedRedirectTo: string | null | undefined, env: AppEnv, defaultPath: string, query: string): string {
+  if (storedRedirectTo && isSafeOrigin(storedRedirectTo, env)) {
+    const parsed = new URL(storedRedirectTo);
+    const targetPath = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : defaultPath;
+    return `${parsed.origin}${targetPath}?${query}`;
+  }
+  return `${getAppBaseUrl(env)}${defaultPath}?${query}`;
+}
 
 export function createOAuthWorkspaceRouter(
   env: AppEnv,
@@ -32,11 +84,13 @@ export function createOAuthWorkspaceRouter(
           throw new ApiError(400, 'OAUTH_NOT_SUPPORTED', `OAuth is not supported for "${provider}".`);
         }
 
+        const redirectTarget = resolveSafeRedirectUrl(req, env);
         const { state, codeChallenge } = await createOAuthStateRecord({
           provider,
           workspaceId,
           userId: req.authUser!.id,
           scopes: def.oauthScopes,
+          redirectTo: redirectTarget,
         });
 
         const authorizeUrl =
@@ -67,17 +121,32 @@ export function createOAuthCallbackRouter(env: AppEnv) {
     const state = typeof req.query.state === 'string' ? req.query.state : '';
     const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
 
+    let storedRedirectTo: string | null = null;
+    if (state) {
+      try {
+        const pendingState = await prisma.oAuthState.findUnique({
+          where: { state },
+          select: { redirectTo: true },
+        });
+        storedRedirectTo = pendingState?.redirectTo ?? null;
+      } catch {
+        // fall back to getAppBaseUrl(env)
+      }
+    }
+
     if (oauthError) {
-      res.redirect(`${env.CORS_ORIGIN}/credentials?oauth_error=${encodeURIComponent(oauthError)}`);
+      res.redirect(buildCallbackRedirectUrl(storedRedirectTo, env, '/credentials', `oauth_error=${encodeURIComponent(oauthError)}`));
       return;
     }
     if (!code || !state) {
-      res.redirect(`${env.CORS_ORIGIN}/credentials?oauth_error=missing_code_or_state`);
+      res.redirect(buildCallbackRedirectUrl(storedRedirectTo, env, '/credentials', 'oauth_error=missing_code_or_state'));
       return;
     }
 
     try {
       const stateRecord = await consumeOAuthStateRecord(state);
+      storedRedirectTo = stateRecord.redirectTo;
+
       const tokenPayload = await exchangeGoogleCode({
         env,
         code,
@@ -97,12 +166,32 @@ export function createOAuthCallbackRouter(env: AppEnv) {
         ? tokenPayload.scope.split(' ').filter(Boolean)
         : stateRecord.scopes;
 
+      const hasRequiredScope =
+        stateRecord.provider === 'gmail'
+          ? scopes.some(
+              (s) =>
+                s.includes('gmail.compose') ||
+                s.includes('gmail.modify') ||
+                s.includes('mail.google.com'),
+            )
+          : stateRecord.provider === 'google_sheets'
+            ? scopes.some((s) => s.includes('spreadsheets'))
+            : true;
+
+      const missingScopeMessage =
+        stateRecord.provider === 'gmail'
+          ? 'Google did not grant the required Gmail permissions (gmail.compose). Please reconnect and approve Gmail access on the consent screen.'
+          : 'Google did not grant the required Google Sheets permissions. Please reconnect and approve Sheets access.';
+
       const labelPrefix = stateRecord.provider === 'gmail' ? 'Gmail' : 'Google Sheets';
       const credName = `${labelPrefix} (${tokenPayload.email || stateRecord.userId.slice(0, 8)})`;
 
       const existing = await prisma.credential.findUnique({
         where: { workspaceId_name: { workspaceId: stateRecord.workspaceId, name: credName } },
       });
+
+      const healthStatus = hasRequiredScope ? 'HEALTHY' : 'INSUFFICIENT_SCOPES';
+      const lastError = hasRequiredScope ? null : missingScopeMessage;
 
       const credential = existing
         ? await prisma.credential.update({
@@ -113,8 +202,8 @@ export function createOAuthCallbackRouter(env: AppEnv) {
               iv: encrypted.iv,
               authTag: encrypted.authTag,
               maskedPreview: masked,
-              healthStatus: 'HEALTHY',
-              lastError: null,
+              healthStatus,
+              lastError,
               scopes,
               accountEmail: tokenPayload.email ?? null,
               accountName: tokenPayload.name ?? null,
@@ -134,7 +223,8 @@ export function createOAuthCallbackRouter(env: AppEnv) {
               iv: encrypted.iv,
               authTag: encrypted.authTag,
               maskedPreview: masked,
-              healthStatus: 'HEALTHY',
+              healthStatus,
+              lastError,
               scopes,
               accountEmail: tokenPayload.email ?? null,
               accountName: tokenPayload.name ?? null,
@@ -155,12 +245,12 @@ export function createOAuthCallbackRouter(env: AppEnv) {
           workspaceId: stateRecord.workspaceId,
           provider: stateRecord.provider,
           name: labelPrefix,
-          status: IntegrationStatus.CONNECTED,
+          status: hasRequiredScope ? IntegrationStatus.CONNECTED : IntegrationStatus.CONFIGURATION_REQUIRED,
           credentialId: credential.id,
           lastCheckedAt: new Date(),
         },
         update: {
-          status: IntegrationStatus.CONNECTED,
+          status: hasRequiredScope ? IntegrationStatus.CONNECTED : IntegrationStatus.CONFIGURATION_REQUIRED,
           credentialId: credential.id,
           lastCheckedAt: new Date(),
         },
@@ -172,27 +262,60 @@ export function createOAuthCallbackRouter(env: AppEnv) {
         action: 'oauth.connect',
         resourceType: 'credential',
         resourceId: credential.id,
-        details: { provider: stateRecord.provider, accountEmail: tokenPayload.email },
+        details: {
+          provider: stateRecord.provider,
+          accountEmail: tokenPayload.email,
+          hasRequiredScope,
+          scopes,
+        },
         ipAddress: req.ip,
       });
 
-      res.redirect(`${env.CORS_ORIGIN}/credentials?connected=${encodeURIComponent(stateRecord.provider)}`);
+      if (!hasRequiredScope) {
+        res.redirect(
+          buildCallbackRedirectUrl(
+            storedRedirectTo,
+            env,
+            '/credentials',
+            `oauth_error=${encodeURIComponent(missingScopeMessage)}`,
+          ),
+        );
+        return;
+      }
+
+      res.redirect(
+        buildCallbackRedirectUrl(
+          storedRedirectTo,
+          env,
+          '/credentials',
+          `connected=${encodeURIComponent(stateRecord.provider)}`,
+        ),
+      );
     } catch (err) {
       const msg = (err as Error)?.message ?? 'oauth_failed';
-      res.redirect(`${env.CORS_ORIGIN}/credentials?oauth_error=${encodeURIComponent(msg)}`);
+      res.redirect(
+        buildCallbackRedirectUrl(
+          storedRedirectTo,
+          env,
+          '/credentials',
+          `oauth_error=${encodeURIComponent(msg)}`,
+        ),
+      );
     }
   });
 
   router.get('/github/callback', async (req, res) => {
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
+    let storedRedirectTo: string | null = null;
     if (!code || !state) {
-      res.redirect(`${env.CORS_ORIGIN}/credentials?oauth_error=missing_code_or_state`);
+      res.redirect(buildCallbackRedirectUrl(storedRedirectTo, env, '/credentials', 'oauth_error=missing_code_or_state'));
       return;
     }
 
     try {
       const stateRecord = await consumeOAuthStateRecord(state, 'github');
+      storedRedirectTo = stateRecord.redirectTo;
       const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
         method: 'POST',
         headers: {
@@ -253,10 +376,17 @@ export function createOAuthCallbackRouter(env: AppEnv) {
         },
       });
 
-      res.redirect(`${env.CORS_ORIGIN}/credentials?connected=github`);
+      res.redirect(buildCallbackRedirectUrl(storedRedirectTo, env, '/credentials', 'connected=github'));
     } catch (err) {
       const msg = (err as Error)?.message ?? 'github_oauth_failed';
-      res.redirect(`${env.CORS_ORIGIN}/credentials?oauth_error=${encodeURIComponent(msg)}`);
+      res.redirect(
+        buildCallbackRedirectUrl(
+          storedRedirectTo,
+          env,
+          '/credentials',
+          `oauth_error=${encodeURIComponent(msg)}`,
+        ),
+      );
     }
   });
 
@@ -264,13 +394,14 @@ export function createOAuthCallbackRouter(env: AppEnv) {
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
     const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const redirectBase = getAppBaseUrl(env);
 
     if (oauthError) {
-      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=${encodeURIComponent(oauthError)}`);
+      res.redirect(`${redirectBase}/settings?oauth_error=${encodeURIComponent(oauthError)}`);
       return;
     }
     if (!code || !state) {
-      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=missing_code_or_state`);
+      res.redirect(`${redirectBase}/settings?oauth_error=missing_code_or_state`);
       return;
     }
 
@@ -375,11 +506,11 @@ export function createOAuthCallbackRouter(env: AppEnv) {
       });
 
       res.redirect(
-        `${env.CORS_ORIGIN}/settings?email_change_request=${encodeURIComponent(emailReq.id)}&google_verified=1`,
+        `${redirectBase}/settings?email_change_request=${encodeURIComponent(emailReq.id)}&google_verified=1`,
       );
     } catch (err) {
       const msg = (err as Error)?.message ?? 'google_link_failed';
-      res.redirect(`${env.CORS_ORIGIN}/settings?oauth_error=${encodeURIComponent(msg)}`);
+      res.redirect(`${redirectBase}/settings?oauth_error=${encodeURIComponent(msg)}`);
     }
   });
 

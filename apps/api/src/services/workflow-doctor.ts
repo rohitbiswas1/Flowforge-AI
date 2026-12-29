@@ -139,7 +139,15 @@ export function diagnoseWorkflow(params: {
       issue.code === 'INCOMPATIBLE_FIELD_PATH' ||
       issue.code === 'INCOMPATIBLE_PATH_SYNTAX' ||
       issue.code === 'DATA_MAPPING_MISMATCH' ||
-      issue.code === 'INVALID_SHEETS_VALUES'
+      issue.code === 'INVALID_SHEETS_VALUES' ||
+      issue.code === 'UNRESOLVABLE_EXPRESSION' ||
+      issue.code === 'WRONG_ARRAY_PATH' ||
+      issue.code === 'MISSING_UPSTREAM_FIELD' ||
+      issue.code === 'AMBIGUOUS_UPSTREAM_INPUT' ||
+      issue.code === 'UNQUOTED_SHEET_RANGE' ||
+      issue.code === 'MISSING_REQUIRED_CONFIG' ||
+      issue.code === 'PLACEHOLDER_VALUE' ||
+      issue.code === 'MISSING_SPREADSHEET_ID'
     ) {
       addFinding(findings, seen, {
         code: issue.code,

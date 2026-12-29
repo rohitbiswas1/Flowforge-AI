@@ -195,39 +195,54 @@ export default function DashboardPage() {
 
         {/* Getting Started Checklist */}
         <Card className="p-5">
-          <h2 className="mb-4 text-sm font-medium">Getting Started</h2>
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-medium">Getting Started</h2>
+            <Link href="/guide" className="text-xs text-violet-400 hover:underline">
+              How to Use →
+            </Link>
+          </div>
           <div className="space-y-3 text-xs">
             {[
               {
-                done: data?.checklist.hasCreatedWorkflow ?? false,
-                label: 'Create your first workflow',
-                href: '/workflows',
+                done: data?.checklist.hasAddedCredential ?? false,
+                label: 'Connect your first credential (Google, GitHub, Gemini)',
+                href: '/credentials',
+                guideHref: '/guide#credentials',
               },
               {
-                done: data?.checklist.hasAddedCredential ?? false,
-                label: 'Add an encrypted credential',
-                href: '/credentials',
+                done: data?.checklist.hasCreatedWorkflow ?? false,
+                label: 'Generate or create your first workflow',
+                href: '/workflows',
+                guideHref: '/guide#getting-started',
               },
               {
                 done: data?.checklist.hasRunExecution ?? false,
-                label: 'Run a workflow (Phase 4 engine)',
+                label: 'Run your workflow and inspect logs',
                 href: '/executions',
+                guideHref: '/guide#running',
               },
             ].map((item) => (
-              <Link
+              <div
                 key={item.label}
-                href={item.href}
-                className="flex items-center gap-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2.5 hover:border-violet-500/40"
+                className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2.5 hover:border-violet-500/40"
               >
-                {item.done ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                ) : (
-                  <Circle className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                )}
-                <span className={item.done ? 'line-through text-[var(--text-muted)]' : ''}>
-                  {item.label}
-                </span>
-              </Link>
+                <Link href={item.href} className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {item.done ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                  )}
+                  <span className={item.done ? 'line-through text-[var(--text-muted)]' : 'truncate'}>
+                    {item.label}
+                  </span>
+                </Link>
+                <Link
+                  href={item.guideHref}
+                  className="shrink-0 text-[11px] font-medium text-violet-400 hover:underline"
+                >
+                  Guide
+                </Link>
+              </div>
             ))}
           </div>
         </Card>
@@ -255,7 +270,7 @@ export default function DashboardPage() {
             <EmptyState
               icon={<Activity className="h-4 w-4" />}
               title="No executions recorded"
-              description="Execution history will populate once workflows run in Phase 4."
+              description="Execution history will appear here once you run a workflow."
             />
           )}
         </Card>

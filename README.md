@@ -53,12 +53,19 @@ npm run build
 npm run dev
 ```
 
-- Frontend: `http://localhost:3000`
+- Frontend: `http://localhost:3002` (or configured `APP_URL` / `PORT`)
 - Backend API: `http://localhost:4000` (Liveness: `GET /health`, Readiness: `GET /health/ready`)
 
-## Production Self-Hosting
+## Production Self-Hosting & Deployment
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for full Docker Compose + Caddy 2 automatic TLS deployment, environment validation, and automated PostgreSQL backup/restore instructions (`scripts/backup-db.sh`, `scripts/restore-db.sh`).
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/GOOGLE_OAUTH_PRODUCTION.md](docs/GOOGLE_OAUTH_PRODUCTION.md) for Docker Compose + Caddy 2 automatic TLS deployment, environment validation, Google OAuth verification, and PostgreSQL backup/restore (`scripts/backup-db.sh`, `scripts/restore-db.sh`).
+
+```bash
+cp .env.production.example .env.production
+# Fill DATABASE_URL, AUTH_SECRET, ENCRYPTION_KEY, domain, and OAuth client IDs/secrets
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec api npm run db:migrate
+```
 
 ## License
 

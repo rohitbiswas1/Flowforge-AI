@@ -1,6 +1,5 @@
 import {
   getKnownUpstreamSample,
-  validateWorkflowGraph,
   type WorkflowEdge,
   type WorkflowGraph,
   type WorkflowNode,
@@ -9,6 +8,7 @@ import { getNodeExecutor } from './executors.js';
 import { resolveExpressionValue, type ExpressionScope } from './expressions.js';
 import { redactSecrets } from './redact.js';
 import { DEFAULT_EXECUTION_LIMITS, type NodeExecutionContext } from './types.js';
+import { selfHealWorkflow, type SelfHealFix } from '../services/self-healer.js';
 
 export interface SimulatedNodeResult {
   nodeId: string;
@@ -45,6 +45,13 @@ export interface WorkflowSimulationResult {
   estimatedAiTokens: number;
   nodeResults: SimulatedNodeResult[];
   finalOutput: unknown;
+  selfHealing?: {
+    healed: boolean;
+    fixCount: number;
+    summary: string;
+    fixes: SelfHealFix[];
+    graph: WorkflowGraph;
+  };
 }
 
 const DETERMINISTIC_CORE_TYPES = new Set([
@@ -282,11 +289,13 @@ export async function simulateWorkflowDag(params: {
   mockOverrides?: Record<string, unknown>;
   limits?: Partial<typeof DEFAULT_EXECUTION_LIMITS>;
 }): Promise<WorkflowSimulationResult> {
-  const { graph, sampleInput = {}, mockOverrides = {} } = params;
+  const { sampleInput = {}, mockOverrides = {} } = params;
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
 
-  const validation = validateWorkflowGraph(graph.nodes, graph.edges);
+  const healed = selfHealWorkflow(params.graph);
+  const graph = healed.graph;
+  const validation = healed.validation;
   const validationErrors = validation.issues
     .filter((i) => i.severity === 'error')
     .map((i) => i.message);
@@ -552,5 +561,12 @@ export async function simulateWorkflowDag(params: {
     estimatedAiTokens,
     nodeResults,
     finalOutput: redactSecrets(finalOutput),
+    selfHealing: {
+      healed: healed.healed,
+      fixCount: healed.fixCount,
+      summary: healed.summary,
+      fixes: healed.fixes,
+      graph: healed.graph,
+    },
   };
 }

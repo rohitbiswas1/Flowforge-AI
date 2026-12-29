@@ -1,6 +1,7 @@
 import {
   AiModelOutputSchema,
   detectPromptLanguage,
+  getKnownUpstreamSample,
   getNodeDefinition,
   layoutWorkflowDag,
   NODE_DEFINITIONS,
@@ -16,6 +17,7 @@ import {
 } from '@flowforge/shared';
 import { assertSafeOutboundUrl } from '../engine/ssrf.js';
 import { redactSecrets } from '../engine/redact.js';
+import { selfHealWorkflow, type SelfHealFix } from '../services/self-healer.js';
 import { ApiError } from '../middleware/error.js';
 import { generateJsonWithGemini, type GeminiUsage } from './gemini-client.js';
 
@@ -41,6 +43,12 @@ export interface GeneratedWorkflowProposal {
   warnings: string[];
   assumptions: string[];
   unsupportedRequests: Array<{ requested: string; alternative: string }>;
+  selfHealing?: {
+    healed: boolean;
+    fixCount: number;
+    summary: string;
+    fixes: SelfHealFix[];
+  };
   meta: {
     model: string;
     latencyMs: number;
@@ -62,15 +70,21 @@ export interface EditWorkflowProposal extends GeneratedWorkflowProposal {
 }
 
 function buildRegistrySpecPrompt(): string {
-  const specs = NODE_DEFINITIONS.map((def) => ({
-    type: def.type,
-    name: def.name,
-    category: def.category,
-    inputs: def.inputs.map((i) => i.id),
-    outputs: def.outputs.map((o) => o.id),
-    defaultConfig: def.defaultConfig,
-    credentialProvider: def.credentialProvider ?? null,
-  }));
+  const specs = NODE_DEFINITIONS.map((def) => {
+    const sample = getKnownUpstreamSample(def.type);
+    const hasOutputSchema =
+      sample && typeof sample === 'object' && Object.keys(sample as object).length > 0;
+    return {
+      type: def.type,
+      name: def.name,
+      category: def.category,
+      inputs: def.inputs.map((i) => i.id),
+      outputs: def.outputs.map((o) => o.id),
+      defaultConfig: def.defaultConfig,
+      ...(hasOutputSchema ? { outputSchema: sample } : {}),
+      credentialProvider: def.credentialProvider ?? null,
+    };
+  });
 
   return [
     'You are the FlowForge AI Workflow Architect.',
@@ -82,11 +96,12 @@ function buildRegistrySpecPrompt(): string {
     '2. Use ONLY valid sourceHandle values from the source node outputs (e.g. "out", or "true"/"false" for if_else) and valid targetHandle values ("in").',
     '3. Supported integrations are: http_api (http_request), github (github_*), google_sheets (google_sheets_*), gmail (gmail_*), telegram (telegram_*), and gemini (ai_text_processor). Never invent unsupported integrations (e.g., Slack, Discord, Notion, Jira); if requested, list them in unsupportedRequests and suggest supported alternatives.',
     '4. For any node with credentialProvider != null, add an entry to requiredCredentials explaining which account/token the user must connect.',
-    '5. Use accurate upstream output field names and expressions: github_list_commits outputs { commits, count }; github_list_issues outputs { issues, count }; data_generator outputs { records, count, batchSize }; ai_text_processor outputs { text }; json_parser parses config.inputField ("text" after ai_text_processor, "body" after http_request). When data_transform maps an array field, set config.arrayPath (e.g. "commits" or "records") and pass "{{input}}" to google_sheets_append_rows valuesJson with config.columnOrder and config.dedupeKeyField (e.g. "sha" or "id") when appropriate.',
+    '5. SCHEMA-AWARE MAPPING RULE: Use ONLY exact field names present in each node outputSchema, and use ONE canonical name per field everywhere (in columnOrder, header, dedupeKeyField, and mappings). For example, github_list_issues outputs { issues: [{ id, number, title, state, author, created_at, html_url, labels }], count } — use "title, state, created_at, html_url" consistently everywhere (never mix "link" in one place and "html_url" in another). github_list_commits outputs { commits: [{ sha, message, author, date }], count }; data_generator outputs { records, count, batchSize }; ai_text_processor outputs { text }; json_parser parses config.inputField ("text" after ai_text_processor, "body" after http_request). Never reference fields a node does not output. When data_transform maps an array field, set config.arrayPath (e.g. "issues", "commits", or "records") and pass "{{input}}" to google_sheets_append_rows valuesJson with config.columnOrder and config.dedupeKeyField (using a real canonical field like "html_url", "sha", or "id").',
+    '5b. GOOGLE SHEETS RANGE & CREATE RULE: If a sheet tab name has spaces (e.g. GitHub Issues), quote it in A1 notation: \'GitHub Issues\'!A:D. Do NOT add google_sheets_create_spreadsheet unless the user explicitly asks to create a brand-new spreadsheet; if google_sheets_create_spreadsheet IS used, wire "{{nodes.<createNodeId>.spreadsheetId}}" (or "{{input.spreadsheetId}}") into downstream spreadsheetIdOrUrl, and never connect two data-producing branches into the same google_sheets_append_rows with ambiguous "{{input}}".',
     '6. BULK DATA GENERATION RULE: Whenever the user asks to generate, test, or insert synthetic/bulk datasets (more than 10 records, or 1–10,000 records), ALWAYS use the native "data_generator" node with a compact "fieldsJson" schema (types: "sequential_id", "padded_number", "name", "date", "static", "rotating") and "recordCount". NEVER embed more than 10 literal JSON records in manual_trigger.sampleInputJson or ai_text_processor.',
-    '7. DATA VALIDATION RULE: When a workflow generates or processes a specific target record count (e.g., 199 records) or requires non-empty/unique fields, insert an "assert_data" node (with expectedCount, requiredFields, and uniqueField) so partial or empty datasets fail loudly instead of silently succeeding.',
+    '7. DATA VALIDATION RULE: When a workflow generates or processes a specific target record count (e.g., 199 records) or requires non-empty/unique fields, insert an "assert_data" node (with expectedCount, requiredFields, and uniqueField using real upstream fields) so partial or empty datasets fail loudly instead of silently succeeding.',
     '8. For AI-generated email workflows, prefer gmail_create_draft; if gmail_send_message is used, keep config.approved = false so the user explicitly approves before sending.',
-    '9. Never include real API keys, passwords, or private/localhost URLs (use https://api.example.com/... placeholders when URL is unspecified).',
+    '9. NO PLACEHOLDERS RULE: Never emit example.com, api.example.com, user@example.com, YOUR_SPREADSHEET_ID, or invented placeholder URLs, emails, or IDs. Never invent fields (such as contactEmail, compensation, html_url on non-GitHub nodes, or date) that upstream nodes do not output. If a required user-specific value (real API URL, spreadsheetIdOrUrl, recipient email "to", subject, or GitHub owner/repo) is not provided in the prompt or workspace defaults, leave it empty ("") and add it to missingParameters and clarificationQuestions.',
     '10. Support English (en), Hindi (hi), and Bengali (bn). Set detectedLanguage to "en", "hi", or "bn" and write explanation/clarificationQuestions in the user language when appropriate.',
     '11. Return strictly valid JSON matching this structure: { name, description, detectedLanguage, nodes: [{ id, type, label, config, explanation }], edges: [{ id, source, target, sourceHandle, targetHandle }], requiredCredentials: [{ nodeId, provider, reason }], missingParameters: [{ nodeId, field, reason }], clarificationQuestions: [], warnings: [], assumptions: [], explanation, unsupportedRequests: [{ requested, alternative }], changeSummary: [] }.',
   ].join('\n');
@@ -269,8 +284,126 @@ async function runWithBoundedRepair(
   );
 }
 
+export interface WorkspaceGenerationDefaults {
+  connectedCredentials?: Array<{
+    id: string;
+    provider: string;
+    accountEmail?: string | null;
+  }>;
+  defaultSpreadsheetId?: string;
+}
+
+function applyWorkspaceDefaultsAndStripPlaceholders(
+  graph: WorkflowGraph,
+  missingParameters: Array<{ nodeId: string; field: string; reason: string }>,
+  clarificationQuestions: string[],
+  defaults?: WorkspaceGenerationDefaults,
+): void {
+  const credByProvider = new Map<string, { id: string; accountEmail?: string | null }>();
+  for (const cred of defaults?.connectedCredentials ?? []) {
+    if (!credByProvider.has(cred.provider)) {
+      credByProvider.set(cred.provider, { id: cred.id, accountEmail: cred.accountEmail });
+    }
+  }
+
+  const isPlaceholder = (val: string) =>
+    /\b(?:api\.)?example\.(?:com|org|net)\b/i.test(val) ||
+    /^(?:YOUR_.*|<[^>]+>|placeholder.*|spreadsheet[_-]?id)$/i.test(val.trim());
+
+  const ensureMissingParam = (nodeId: string, field: string, reason: string, question: string) => {
+    if (!missingParameters.some((m) => m.nodeId === nodeId && m.field === field)) {
+      missingParameters.push({ nodeId, field, reason });
+    }
+    if (!clarificationQuestions.includes(question)) {
+      clarificationQuestions.push(question);
+    }
+  };
+
+  for (const node of graph.nodes) {
+    const def = getNodeDefinition(node.type);
+    const cfg = (node.config ?? {}) as Record<string, unknown>;
+
+    // Auto-attach healthy workspace credential if available
+    if (def?.requiresCredential && def.credentialProvider && !node.credentialId) {
+      const matched = credByProvider.get(def.credentialProvider);
+      if (matched) {
+        node.credentialId = matched.id;
+      }
+    }
+
+    // Strip placeholder URLs from http_request
+    if (node.type === 'http_request') {
+      const urlVal = String(cfg.url ?? '').trim();
+      if (isPlaceholder(urlVal)) {
+        cfg.url = '';
+        ensureMissingParam(
+          node.id,
+          'url',
+          `Replace placeholder URL "${urlVal}" with a real endpoint URL.`,
+          `What is the real HTTP API endpoint URL for "${node.label}"?`,
+        );
+      }
+    }
+
+    // Auto-fill or ask for Gmail recipient / subject
+    if (node.type === 'gmail_create_draft' || node.type === 'gmail_send_message') {
+      const toVal = String(cfg.to ?? '').trim();
+      const gmailEmail = credByProvider.get('gmail')?.accountEmail?.trim();
+      if (!toVal || isPlaceholder(toVal)) {
+        if (gmailEmail) {
+          cfg.to = gmailEmail;
+        } else {
+          cfg.to = '';
+          ensureMissingParam(
+            node.id,
+            'to',
+            'Recipient email address ("to") is required.',
+            `Who should receive the email in "${node.label}"?`,
+          );
+        }
+      }
+      if (!String(cfg.subject ?? '').trim()) {
+        cfg.subject = graph.name || 'Automated Workflow Update';
+      }
+    }
+
+    // Auto-fill or ask for Google Sheets spreadsheetIdOrUrl
+    if (
+      node.type === 'google_sheets_append_rows' ||
+      node.type === 'google_sheets_update_rows' ||
+      node.type === 'google_sheets_get_rows' ||
+      node.type === 'google_sheets_find_rows'
+    ) {
+      const sheetVal = String(cfg.spreadsheetIdOrUrl ?? '').trim();
+      if (!sheetVal || isPlaceholder(sheetVal)) {
+        if (defaults?.defaultSpreadsheetId) {
+          cfg.spreadsheetIdOrUrl = defaults.defaultSpreadsheetId;
+        } else {
+          if (isPlaceholder(sheetVal)) cfg.spreadsheetIdOrUrl = '';
+          ensureMissingParam(
+            node.id,
+            'spreadsheetIdOrUrl',
+            'Target Google Spreadsheet ID or URL is required.',
+            `Which Google Spreadsheet ID or URL should "${node.label}" write to?`,
+          );
+        }
+      }
+    }
+
+    node.config = cfg;
+  }
+}
+
 export async function generateWorkflowWithAi(
-  input: { prompt: string; language?: AiLanguage; model?: string; apiKey: string; timeoutMs?: number; maxOutputTokens?: number },
+  input: {
+    prompt: string;
+    language?: AiLanguage;
+    model?: string;
+    apiKey: string;
+    timeoutMs?: number;
+    maxOutputTokens?: number;
+    workspaceDefaults?: WorkspaceGenerationDefaults;
+  },
   customCaller?: GeminiCaller,
 ): Promise<GeneratedWorkflowProposal> {
   const caller: GeminiCaller =
@@ -298,6 +431,15 @@ export async function generateWorkflowWithAi(
   ].join('\n');
 
   const result = await runWithBoundedRepair(caller, systemPrompt, userPrompt);
+  const missingParams = [...result.parsed.missingParameters];
+  const clarificationQuestions = [...result.parsed.clarificationQuestions];
+  applyWorkspaceDefaultsAndStripPlaceholders(
+    result.graph,
+    missingParams,
+    clarificationQuestions,
+    input.workspaceDefaults,
+  );
+  const healed = selfHealWorkflow(result.graph);
 
   const nodeExplanations: Record<string, string> = {};
   for (const n of result.parsed.nodes) {
@@ -305,16 +447,22 @@ export async function generateWorkflowWithAi(
   }
 
   return {
-    graph: result.graph,
+    graph: healed.graph,
     detectedLanguage: result.parsed.detectedLanguage || detected,
     explanation: result.parsed.explanation,
     nodeExplanations,
     requiredCredentials: result.parsed.requiredCredentials,
-    missingParameters: result.parsed.missingParameters,
-    clarificationQuestions: result.parsed.clarificationQuestions,
+    missingParameters: missingParams,
+    clarificationQuestions,
     warnings: Array.from(new Set(result.warnings)),
     assumptions: result.parsed.assumptions,
     unsupportedRequests: result.parsed.unsupportedRequests,
+    selfHealing: {
+      healed: healed.healed,
+      fixCount: healed.fixCount,
+      summary: healed.summary,
+      fixes: healed.fixes,
+    },
     meta: {
       model: result.model,
       latencyMs: result.latencyMs,
@@ -365,6 +513,7 @@ export async function editWorkflowWithAi(
     apiKey: string;
     timeoutMs?: number;
     maxOutputTokens?: number;
+    workspaceDefaults?: WorkspaceGenerationDefaults;
   },
   customCaller?: GeminiCaller,
 ): Promise<EditWorkflowProposal> {
@@ -407,6 +556,15 @@ export async function editWorkflowWithAi(
   ].join('\n');
 
   const result = await runWithBoundedRepair(caller, systemPrompt, userPrompt);
+  const missingParams = [...result.parsed.missingParameters];
+  const clarificationQuestions = [...result.parsed.clarificationQuestions];
+  applyWorkspaceDefaultsAndStripPlaceholders(
+    result.graph,
+    missingParams,
+    clarificationQuestions,
+    input.workspaceDefaults,
+  );
+  const healed = selfHealWorkflow(result.graph);
 
   const nodeExplanations: Record<string, string> = {};
   for (const n of result.parsed.nodes) {
@@ -414,18 +572,24 @@ export async function editWorkflowWithAi(
   }
 
   return {
-    graph: result.graph,
+    graph: healed.graph,
     detectedLanguage: result.parsed.detectedLanguage || detected,
     explanation: result.parsed.explanation,
     nodeExplanations,
     requiredCredentials: result.parsed.requiredCredentials,
-    missingParameters: result.parsed.missingParameters,
-    clarificationQuestions: result.parsed.clarificationQuestions,
+    missingParameters: missingParams,
+    clarificationQuestions,
     warnings: Array.from(new Set(result.warnings)),
     assumptions: result.parsed.assumptions,
     unsupportedRequests: result.parsed.unsupportedRequests,
     changeSummary: result.parsed.changeSummary,
-    diff: computeGraphDiff(input.currentGraph, result.graph),
+    diff: computeGraphDiff(input.currentGraph, healed.graph),
+    selfHealing: {
+      healed: healed.healed,
+      fixCount: healed.fixCount,
+      summary: healed.summary,
+      fixes: healed.fixes,
+    },
     meta: {
       model: result.model,
       latencyMs: result.latencyMs,
@@ -493,6 +657,7 @@ export async function repairWorkflowWithAi(
   const userPrompt = [
     `Target language hint: ${detected}`,
     'Repair the following workflow graph to resolve all diagnosed issues.',
+    'CRITICAL RULE: Apply real root-cause fixes (fix field names, arrayPath, mappings, ranges, or wiring). NEVER hide failures by lowering assert_data.minCount to 0 or deleting assertions to mask empty results.',
     'Preserve existing node IDs and valid configurations wherever possible. Never embed more than 10 literal records; use data_generator + assert_data for bulk datasets.',
     'Existing Workflow Graph (credentials stripped):',
     JSON.stringify(safeGraph),

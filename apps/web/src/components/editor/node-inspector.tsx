@@ -21,6 +21,8 @@ export interface CredentialOption {
   name: string;
   provider: string;
   maskedPreview: string;
+  healthStatus?: string;
+  lastError?: string | null;
 }
 
 function describeCron(cron: string): string {
@@ -271,7 +273,9 @@ export function NodeInspector({
               onChange={(e) => onChangeCredential(node.id, e.target.value || undefined)}
               className="h-8 w-full rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs disabled:opacity-60"
             >
-              <option value="">None selected</option>
+              <option value="">
+                {node.data.nodeType === 'ai_text_processor' ? 'Default (Server)' : 'None selected'}
+              </option>
               {matchingCredentials.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} ({c.maskedPreview})

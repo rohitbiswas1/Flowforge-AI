@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { ExecutionStatus, prisma, WorkspaceRole, type Prisma } from '@flowforge/database';
-import { validateWorkflowGraph, type WorkflowEdge, type WorkflowNode } from '@flowforge/shared';
+import type { WorkflowEdge, WorkflowNode } from '@flowforge/shared';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { executionEventBus } from '../queue/events.js';
@@ -13,6 +13,7 @@ import {
 } from '../queue/execution-queue.js';
 import { processExecutionById } from '../queue/worker.js';
 import { recordAuditLog } from '../services/audit.js';
+import { selfHealWorkflow } from '../services/self-healer.js';
 
 const RunWorkflowSchema = z.object({
   input: z.unknown().optional(),
@@ -132,9 +133,21 @@ export function createExecutionsRouter(
           edges?: WorkflowEdge[];
         } | null;
 
-        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-        const edges = Array.isArray(graph?.edges) ? graph.edges : [];
-        const validation = validateWorkflowGraph(nodes, edges);
+        const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+        const rawEdges = Array.isArray(graph?.edges) ? graph.edges : [];
+
+        if (rawNodes.length === 0) {
+          throw new ApiError(400, 'EMPTY_WORKFLOW', 'Cannot run an empty workflow.');
+        }
+
+        const healed = selfHealWorkflow({
+          name: workflow.name,
+          nodes: rawNodes,
+          edges: rawEdges,
+        });
+        const nodes = healed.graph.nodes;
+        const edges = healed.graph.edges;
+        const validation = healed.validation;
 
         if (!validation.valid) {
           const firstErr = validation.issues.find((i) => i.severity === 'error');
@@ -146,8 +159,14 @@ export function createExecutionsRouter(
           );
         }
 
-        if (nodes.length === 0) {
-          throw new ApiError(400, 'EMPTY_WORKFLOW', 'Cannot run an empty workflow.');
+        if (healed.healed) {
+          await prisma.workflow.update({
+            where: { id: workflow.id },
+            data: {
+              draftGraphJson: { name: workflow.name, nodes, edges } as object,
+              revision: { increment: 1 },
+            },
+          });
         }
 
         // Verify credential references belong to workspace
@@ -200,6 +219,16 @@ export function createExecutionsRouter(
             idempotencyKey: data.idempotencyKey ?? null,
             metadata: {
               input: data.input ?? {},
+              ...(healed.healed
+                ? {
+                    selfHealing: {
+                      healed: true,
+                      fixCount: healed.fixCount,
+                      summary: healed.summary,
+                      fixes: healed.fixes,
+                    },
+                  }
+                : {}),
             } as object,
           },
         });
@@ -234,7 +263,15 @@ export function createExecutionsRouter(
           ipAddress: req.ip,
         });
 
-        res.status(202).json({ execution });
+        res.status(202).json({
+          execution,
+          selfHealing: {
+            healed: healed.healed,
+            fixCount: healed.fixCount,
+            summary: healed.summary,
+            fixes: healed.fixes,
+          },
+        });
       } catch (err) {
         next(err);
       }

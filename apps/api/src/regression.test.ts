@@ -1,0 +1,491 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { SignJWT } from 'jose';
+import { prisma } from '@flowforge/database';
+import { validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
+import { createApp } from './app.js';
+import { loadEnv } from './config/env.js';
+import { generateWorkflowWithAi, type GeminiCaller } from './ai/workflow-generator.js';
+import {
+  callGeminiWithRetryAndFallback,
+  listAvailableGeminiModels,
+} from './ai/gemini-client.js';
+import { selfHealWorkflow } from './services/self-healer.js';
+import { executeGithubNode } from './integrations/providers/github.js';
+import { executeGmailNode } from './integrations/providers/gmail.js';
+import { executeGoogleSheetsNode } from './integrations/providers/google-sheets.js';
+import { getNodeExecutor } from './engine/executors.js';
+import type { NodeExecutionContext } from './engine/types.js';
+
+const env = loadEnv();
+
+describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () => {
+  let server: Server;
+  let baseUrl = '';
+  let ownerToken = '';
+  let editorToken = '';
+  let workspaceId = '';
+  let ownerId = '';
+  let editorId = '';
+
+  beforeAll(async () => {
+    const app = createApp(env);
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, () => resolve(s));
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const owner = await prisma.user.create({
+      data: {
+        email: `reg-owner-${Date.now()}@flowforge.local`,
+        name: 'Regression Owner',
+        passwordHash: 'hashed',
+      },
+    });
+    ownerId = owner.id;
+
+    const editor = await prisma.user.create({
+      data: {
+        email: `reg-editor-${Date.now()}@flowforge.local`,
+        name: 'Regression Editor',
+        passwordHash: 'hashed',
+      },
+    });
+    editorId = editor.id;
+
+    const ws = await prisma.workspace.create({
+      data: {
+        name: 'Regression Workspace',
+        slug: `reg-ws-${Date.now()}`,
+        members: {
+          create: [
+            { userId: ownerId, role: 'OWNER' },
+            { userId: editorId, role: 'EDITOR' },
+          ],
+        },
+      },
+    });
+    workspaceId = ws.id;
+
+    ownerToken = await new SignJWT({ sub: ownerId, email: owner.email, name: owner.name })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(new TextEncoder().encode(env.AUTH_SECRET));
+
+    editorToken = await new SignJWT({ sub: editorId, email: editor.email, name: editor.name })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(new TextEncoder().encode(env.AUTH_SECRET));
+  });
+
+  afterAll(async () => {
+    if (workspaceId) {
+      await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => {});
+    }
+    if (ownerId) {
+      await prisma.user.delete({ where: { id: ownerId } }).catch(() => {});
+    }
+    if (editorId) {
+      await prisma.user.delete({ where: { id: editorId } }).catch(() => {});
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('strips generator placeholders, auto-fills workspace defaults, and asks for remaining missing params', async () => {
+    const placeholderCaller: GeminiCaller = async () => ({
+      text: JSON.stringify({
+        name: 'Morning Internships Digest',
+        description: 'Fetch internships, draft Gmail, and save to Sheets',
+        detectedLanguage: 'en',
+        explanation: 'Fetches internships and writes Gmail draft + Sheet.',
+        nodes: [
+          {
+            id: 'n1',
+            type: 'manual_trigger',
+            label: 'Trigger',
+            position: { x: 0, y: 0 },
+            config: { sampleInputJson: '{}' },
+            explanation: 'Trigger',
+          },
+          {
+            id: 'n2',
+            type: 'http_request',
+            label: 'Fetch Internships',
+            position: { x: 200, y: 0 },
+            config: { method: 'GET', url: 'https://api.example.com/internships' },
+            explanation: 'Fetch internships',
+          },
+          {
+            id: 'n3',
+            type: 'gmail_create_draft',
+            label: 'Create Gmail Draft',
+            position: { x: 400, y: 0 },
+            config: { to: 'user@example.com', subject: '', body: '{{input}}' },
+            explanation: 'Draft email',
+          },
+          {
+            id: 'n4',
+            type: 'google_sheets_append_rows',
+            label: 'Append Sheet',
+            position: { x: 600, y: 0 },
+            config: {
+              spreadsheetIdOrUrl: 'YOUR_SPREADSHEET_ID',
+              range: 'Sheet2!A:C',
+              valuesJson: '{{input}}',
+            },
+            explanation: 'Append rows',
+          },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' },
+          { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'out', targetHandle: 'in' },
+          { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'out', targetHandle: 'in' },
+        ],
+        requiredCredentials: [],
+        missingParameters: [],
+        clarificationQuestions: [],
+        warnings: [],
+        assumptions: [],
+        unsupportedRequests: [],
+      }),
+      model: 'gemini-2.5-flash',
+      latencyMs: 20,
+      usage: null,
+    });
+
+    const proposal = await generateWorkflowWithAi(
+      {
+        prompt: 'Fetch internships and create a Gmail draft and save to Google Sheets',
+        apiKey: 'k',
+        workspaceDefaults: {
+          connectedCredentials: [
+            { id: '11111111-1111-4111-8111-111111111111', provider: 'gmail', accountEmail: 'tester@flowforge.local' },
+            { id: '22222222-2222-4111-8111-222222222222', provider: 'google_sheets', accountEmail: 'tester@flowforge.local' },
+          ],
+        },
+      },
+      placeholderCaller,
+    );
+
+    const n2 = proposal.graph.nodes.find((n) => n.id === 'n2')!;
+    const n3 = proposal.graph.nodes.find((n) => n.id === 'n3')!;
+    const n4 = proposal.graph.nodes.find((n) => n.id === 'n4')!;
+
+    expect(n2.config.url).toBe('');
+    expect(n3.credentialId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(n3.config.to).toBe('tester@flowforge.local');
+    expect(n3.config.subject).toBe('Morning Internships Digest');
+    expect(n4.credentialId).toBe('22222222-2222-4111-8111-222222222222');
+    expect(n4.config.spreadsheetIdOrUrl).toBe('');
+    expect(proposal.missingParameters.some((m) => m.nodeId === 'n2' && m.field === 'url')).toBe(true);
+    expect(proposal.missingParameters.some((m) => m.nodeId === 'n4' && m.field === 'spreadsheetIdOrUrl')).toBe(true);
+    expect(proposal.clarificationQuestions.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('catches missing credentials, missing to/subject, missing spreadsheet ID, and unresolvable {{n4.spreadsheetId}} at validation time, and auto-repairs expressions', () => {
+    const nodes: WorkflowNode[] = [
+      {
+        id: 'n1',
+        type: 'manual_trigger',
+        category: 'trigger',
+        label: 'Start',
+        position: { x: 0, y: 0 },
+        config: { sampleInputJson: '{}' },
+      },
+      {
+        id: 'n4',
+        type: 'google_sheets_create_spreadsheet',
+        category: 'action',
+        label: 'Create Sheet',
+        position: { x: 200, y: 0 },
+        config: { title: 'Test', sheetTitle: 'Sheet1' },
+      },
+      {
+        id: 'n5',
+        type: 'google_sheets_append_rows',
+        category: 'action',
+        label: 'Append Rows',
+        position: { x: 400, y: 0 },
+        config: {
+          spreadsheetIdOrUrl: '{{n4.spreadsheetId}}',
+          range: 'GitHub Issues!A:D',
+          valuesJson: '{{input}}',
+        },
+      },
+      {
+        id: 'n6',
+        type: 'gmail_create_draft',
+        category: 'action',
+        label: 'Draft Email',
+        position: { x: 600, y: 0 },
+        config: { to: '', subject: '', body: 'Hello' },
+      },
+    ];
+    const edges: WorkflowEdge[] = [
+      { id: 'e1', source: 'n1', target: 'n4', sourceHandle: 'out', targetHandle: 'in' },
+      { id: 'e2', source: 'n4', target: 'n5', sourceHandle: 'out', targetHandle: 'in' },
+      { id: 'e3', source: 'n5', target: 'n6', sourceHandle: 'out', targetHandle: 'in' },
+    ];
+
+    const res = validateWorkflowGraph(nodes, edges);
+    const codes = new Set(res.issues.map((i) => i.code));
+    expect(codes.has('MISSING_CREDENTIAL')).toBe(true);
+    expect(codes.has('MISSING_REQUIRED_CONFIG')).toBe(true);
+    expect(codes.has('UNRESOLVABLE_EXPRESSION')).toBe(true);
+    expect(codes.has('UNQUOTED_SHEET_RANGE')).toBe(true);
+
+    const healed = selfHealWorkflow({ name: 'Test', nodes, edges });
+    const healedN5 = healed.graph.nodes.find((n) => n.id === 'n5')!;
+    expect(healedN5.config.spreadsheetIdOrUrl).toBe('{{nodes.n4.spreadsheetId}}');
+    expect(healedN5.config.range).toBe("'GitHub Issues'!A:D");
+  });
+
+  it('retries Gemini 503 transient errors up to 3 times and falls back to another available model', async () => {
+    const calls: string[] = [];
+    const mockAi = {
+      models: {
+        get: async ({ model }: { model: string }) => ({ name: `models/${model}` }),
+        generateContent: async ({ model }: { model: string }) => {
+          calls.push(model);
+          if (model === 'gemini-primary-503') {
+            throw new Error('503 Service Unavailable: model experiencing high demand');
+          }
+          return {
+            text: '{"ok":true}',
+            candidates: [{ finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+          };
+        },
+        list: async function* () {
+          yield { name: 'models/gemini-2.5-flash', supportedActions: ['generateContent'] };
+          yield { name: 'models/text-embedding-004', supportedActions: ['embedContent'] };
+          yield { name: 'models/gemini-2.5-flash-lite', supportedActions: ['generateContent'] };
+        },
+      },
+    };
+
+    const result = await callGeminiWithRetryAndFallback({
+      apiKey: 'test-key',
+      model: 'gemini-primary-503',
+      contents: 'Hello',
+      fallbackModels: ['gemini-2.5-flash'],
+      baseBackoffMs: 1,
+      customAi: mockAi as never,
+    });
+
+    // 1 initial + 3 retries on primary (4 total), then 1 success on fallback
+    expect(calls.filter((m) => m === 'gemini-primary-503')).toHaveLength(4);
+    expect(calls[calls.length - 1]).toBe('gemini-2.5-flash');
+    expect(result.model).toBe('gemini-2.5-flash');
+    expect(result.text).toBe('{"ok":true}');
+
+    const listed = await listAvailableGeminiModels('list-test-key', mockAi as never);
+    expect(listed).toEqual(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+  });
+
+  it('allows same-user autosaves without 409 conflict while rejecting real multi-user conflicts', async () => {
+    const createRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Autosave Conflict Test' }),
+    });
+    const { workflow } = (await createRes.json()) as { workflow: { id: string; revision: number } };
+
+    const draftBody = (rev: number, autosave = true) => ({
+      revision: rev,
+      autosave,
+      draftGraphJson: {
+        name: 'Autosave Conflict Test',
+        nodes: [
+          {
+            id: 'n1',
+            type: 'manual_trigger',
+            category: 'trigger',
+            label: 'Start',
+            position: { x: 0, y: 0 },
+            config: { sampleInputJson: '{}' },
+          },
+        ],
+        edges: [],
+      },
+    });
+
+    // Owner saves revision 1 -> becomes revision 2
+    const save1 = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${workflow.id}/draft`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(draftBody(1, true)),
+    });
+    expect(save1.status).toBe(200);
+
+    // Same user (owner) sends autosave still holding stale revision 1 -> allowed (last-write-wins -> rev 3)
+    const sameUserStale = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${workflow.id}/draft`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftBody(1, true)),
+      },
+    );
+    expect(sameUserStale.status).toBe(200);
+    const sameUserJson = (await sameUserStale.json()) as { workflow: { revision: number } };
+    expect(sameUserJson.workflow.revision).toBe(3);
+
+    // Different user (editor) sends autosave holding stale revision 1 -> 409 multiUserConflict
+    const otherUserStale = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${workflow.id}/draft`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${editorToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftBody(1, true)),
+      },
+    );
+    expect(otherUserStale.status).toBe(409);
+    const conflictJson = (await otherUserStale.json()) as {
+      error: { details?: { multiUserConflict?: boolean } };
+    };
+    expect(conflictJson.error.details?.multiUserConflict).toBe(true);
+  });
+
+  it('runs both regression workflows end-to-end (internship fetch -> AI/JSON -> Gmail draft -> Sheets, and GitHub issues -> Sheets)', async () => {
+    const ctx: NodeExecutionContext = {
+      executionId: 'exec-e2e-reg',
+      workflowId: 'wf-e2e-reg',
+      workspaceId,
+      triggerType: 'manual',
+      nodeId: 'n1',
+      nodeOutputs: {},
+    };
+
+    // Workflow 1: Internship fetch -> JSON -> Gmail draft -> Google Sheets (with automatic object unwrapping)
+    const jsonParserExec = getNodeExecutor('json_parser')!;
+    const parsedInternships = await jsonParserExec({
+      node: {
+        id: 'n_parse',
+        type: 'json_parser',
+        category: 'logic',
+        label: 'Parse Internships',
+        position: { x: 0, y: 0 },
+        config: { inputField: 'text', onInvalidJson: 'fail' },
+      },
+      input: {
+        text: '```json\n[{"Title":"ML Intern","Company":"FlowForge","Apply Link":"https://flowforge.ai/jobs/1"}]\n```',
+      },
+      context: ctx,
+    });
+
+    let gmailDraftBody: Record<string, unknown> = {};
+    const gmailRes = await executeGmailNode(
+      'gmail_create_draft',
+      {
+        to: 'student@flowforge.ai',
+        subject: 'Morning Internships',
+        body: '<p>1 internship found</p>',
+      },
+      { trigger: {}, input: parsedInternships.output, nodes: {} },
+      ctx,
+      'ya29.gmail-token',
+      (async (_url, init) => {
+        gmailDraftBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ id: 'draft-99', message: { id: 'msg-99' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    );
+    expect((gmailRes.output as { draftId: string }).draftId).toBe('draft-99');
+    expect(gmailDraftBody).toHaveProperty('message');
+
+    // Workflow 2: Direct github_list_issues -> google_sheets_append_rows (automatic { issues: [...] } unwrapping + tab creation + formatting)
+    const ghRes = await executeGithubNode(
+      'github_list_issues',
+      { owner: 'octocat', repo: 'sample-repo', state: 'open' },
+      { trigger: {}, input: {}, nodes: {} },
+      ctx,
+      'ghp_test',
+      (async () =>
+        new Response(
+          JSON.stringify([
+            {
+              id: 501,
+              number: 12,
+              title: 'Auto-unwrap issues array',
+              state: 'open',
+              user: { login: 'octocat' },
+              created_at: '2026-12-29T12:00:00Z',
+              html_url: 'https://github.com/octocat/sample-repo/issues/12',
+              labels: [],
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch,
+    );
+
+    let tabCreated = false;
+    let writtenRows: unknown[][] = [];
+    const sheetsMock = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('fields=sheets')) {
+        return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 0, title: 'Sheet1' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':batchUpdate') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { requests: Array<Record<string, unknown>> };
+        if (body.requests.some((r) => 'addSheet' in r)) {
+          tabCreated = true;
+          return new Response(
+            JSON.stringify({ replies: [{ addSheet: { properties: { sheetId: 777, title: 'GitHub Issues' } } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ replies: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes(':append') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
+        writtenRows = body.values;
+        return new Response(
+          JSON.stringify({ updates: { updatedRange: "'GitHub Issues'!A1:D2", updatedRows: body.values.length } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ values: writtenRows }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const shRes = await executeGoogleSheetsNode(
+      'google_sheets_append_rows',
+      {
+        spreadsheetIdOrUrl: 'sheet-reg-1',
+        range: 'GitHub Issues!A:D',
+        valuesJson: '{{input}}',
+        columnOrder: 'title, state, created_at, html_url',
+        dedupeKeyField: 'html_url',
+      },
+      { trigger: {}, input: ghRes.output, nodes: { n2: ghRes.output } },
+      ctx,
+      'ya29.sheets-token',
+      sheetsMock,
+    );
+
+    expect(tabCreated).toBe(true);
+    expect((shRes.output as { formattingApplied: boolean }).formattingApplied).toBe(true);
+    expect(writtenRows[0]).toEqual(['title', 'state', 'created_at', 'html_url']);
+    expect(writtenRows[1]).toEqual([
+      'Auto-unwrap issues array',
+      'open',
+      '2026-12-29T12:00:00Z',
+      'https://github.com/octocat/sample-repo/issues/12',
+    ]);
+  });
+});
