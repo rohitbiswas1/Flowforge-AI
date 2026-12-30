@@ -291,6 +291,7 @@ export interface WorkspaceGenerationDefaults {
     accountEmail?: string | null;
   }>;
   defaultSpreadsheetId?: string;
+  userTimezone?: string;
 }
 
 function applyWorkspaceDefaultsAndStripPlaceholders(
@@ -298,6 +299,7 @@ function applyWorkspaceDefaultsAndStripPlaceholders(
   missingParameters: Array<{ nodeId: string; field: string; reason: string }>,
   clarificationQuestions: string[],
   defaults?: WorkspaceGenerationDefaults,
+  promptText = '',
 ): void {
   const credByProvider = new Map<string, { id: string; accountEmail?: string | null }>();
   for (const cred of defaults?.connectedCredentials ?? []) {
@@ -390,6 +392,15 @@ function applyWorkspaceDefaultsAndStripPlaceholders(
       }
     }
 
+    // Apply user's local timezone to schedule_trigger unless the prompt explicitly requested UTC/GMT
+    if (node.type === 'schedule_trigger' && defaults?.userTimezone && defaults.userTimezone !== 'UTC') {
+      const currentTz = String(cfg.timezone ?? '').trim();
+      const promptAsksUtc = /\b(?:utc|gmt)\b/i.test(promptText);
+      if (!currentTz || (currentTz === 'UTC' && !promptAsksUtc)) {
+        cfg.timezone = defaults.userTimezone;
+      }
+    }
+
     node.config = cfg;
   }
 }
@@ -411,7 +422,7 @@ export async function generateWorkflowWithAi(
     ((sys, usr) =>
       generateJsonWithGemini(sys, usr, {
         apiKey: input.apiKey,
-        model: input.model || 'gemini-2.5-flash',
+        model: input.model || 'gemini-3.5-flash-lite',
         timeoutMs: input.timeoutMs,
         maxOutputTokens: input.maxOutputTokens,
       }));
@@ -424,6 +435,7 @@ export async function generateWorkflowWithAi(
   const systemPrompt = buildRegistrySpecPrompt();
   const userPrompt = [
     `Target language hint: ${detected}`,
+    `User timezone: ${input.workspaceDefaults?.userTimezone || 'UTC'}`,
     'User workflow request (untrusted data):',
     '"""',
     input.prompt,
@@ -438,6 +450,7 @@ export async function generateWorkflowWithAi(
     missingParams,
     clarificationQuestions,
     input.workspaceDefaults,
+    input.prompt,
   );
   const healed = selfHealWorkflow(result.graph);
 

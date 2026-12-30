@@ -1,7 +1,8 @@
 import Link from 'next/link';
+import { ArrowLeft } from 'lucide-react';
 
 export const metadata = {
-  title: 'Privacy Policy — FlowForge AI',
+  title: 'Privacy Policy',
 };
 
 export default function PrivacyPage() {
@@ -9,8 +10,11 @@ export default function PrivacyPage() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto max-w-3xl space-y-6 px-6 py-12">
         <div className="flex items-center justify-between">
-          <Link href="/" className="text-xs font-medium text-violet-400 hover:underline">
-            ← Back to FlowForge AI
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-400 hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to FlowForge AI
           </Link>
           <Link href="/terms" className="text-xs text-[var(--text-muted)] hover:underline">
             Terms of Service

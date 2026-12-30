@@ -96,7 +96,7 @@ export function createApp(env: AppEnv): Express {
 
   const requireAuth = createAuthMiddleware(env.AUTH_SECRET);
 
-  app.use('/api/v1/auth', createAuthRouter(env.AUTH_SECRET, requireAuth));
+  app.use('/api/v1/auth', createAuthRouter(env.AUTH_SECRET, requireAuth, env));
   app.use('/api/v1/auth', createAccountEmailRouter(env, requireAuth));
   app.use('/api/v1/workspaces', createWorkspacesRouter(requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth));

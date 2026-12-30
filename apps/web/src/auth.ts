@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import NextAuth from 'next-auth';
+import NextAuth, { CredentialsSignin } from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import Google from 'next-auth/providers/google';
 import GitHub from 'next-auth/providers/github';
@@ -47,6 +47,13 @@ export function getOAuthStatus() {
 export const oauthStatus = getOAuthStatus();
 const oauthCreds = getOAuthCredentials();
 
+class OAuthOnlySignInError extends CredentialsSignin {
+  constructor(code: string) {
+    super();
+    this.code = code;
+  }
+}
+
 const providers = [
   Credentials({
     name: 'Email and Password',
@@ -60,8 +67,20 @@ const providers = [
 
       const user = await prisma.user.findUnique({
         where: { email: parsed.data.email },
+        include: { accounts: { select: { provider: true } } },
       });
-      if (!user || !user.passwordHash) return null;
+      if (!user) return null;
+
+      if (!user.passwordHash) {
+        const linkedProviders = user.accounts.map((a) => a.provider);
+        if (linkedProviders.includes('google')) {
+          throw new OAuthOnlySignInError('oauth_google');
+        }
+        if (linkedProviders.includes('github')) {
+          throw new OAuthOnlySignInError('oauth_github');
+        }
+        return null;
+      }
 
       const isValid = await bcrypt.compare(parsed.data.password, user.passwordHash);
       if (!isValid) return null;

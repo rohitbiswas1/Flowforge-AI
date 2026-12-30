@@ -50,6 +50,7 @@ export function createDashboardRouter(
       const successRate =
         totalExecutions > 0 ? Math.round((completedExecutions / totalExecutions) * 100) : null;
 
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
       res.json({
         stats: {
           totalWorkflows,

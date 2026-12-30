@@ -130,6 +130,7 @@ export async function listAvailableGeminiModels(
   } else {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
       headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(2500),
     });
     if (res.ok) {
       const body = (await res.json()) as {
@@ -170,6 +171,8 @@ export async function callGeminiWithRetryAndFallback(
   const timeoutMs = options.timeoutMs ?? 60000;
   const maxOutputTokens = options.maxOutputTokens ?? 4096;
   const baseBackoffMs = options.baseBackoffMs ?? 400;
+  const totalBudgetMs = options.timeoutMs && options.timeoutMs < 5000 ? 15000 : 42000;
+  const overallDeadline = Date.now() + totalBudgetMs;
 
   const fallbackPool = options.fallbackModels ?? FALLBACK_GEMINI_MODELS;
   const candidateModels = Array.from(
@@ -180,6 +183,8 @@ export async function callGeminiWithRetryAndFallback(
   let useResponseSchema = Boolean(options.responseSchema);
 
   for (const candidateModel of candidateModels) {
+    if (Date.now() >= overallDeadline) break;
+
     if (options.verifyModel !== false) {
       try {
         await verifyGeminiModel(ai as GoogleGenAI, candidateModel);
@@ -194,6 +199,9 @@ export async function callGeminiWithRetryAndFallback(
 
     // Retry transient errors up to 3 times (4 total attempts per model)
     for (let attempt = 0; attempt <= 3; attempt++) {
+      const remainingMs = overallDeadline - Date.now();
+      if (remainingMs <= 0) break;
+      const attemptTimeoutMs = Math.min(timeoutMs, Math.max(remainingMs, 1000), 22000);
       const start = Date.now();
       try {
         const response = await Promise.race([
@@ -211,7 +219,7 @@ export async function callGeminiWithRetryAndFallback(
             },
           }),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini request timeout')), timeoutMs),
+            setTimeout(() => reject(new Error('Gemini request timeout')), attemptTimeoutMs),
           ),
         ]);
 

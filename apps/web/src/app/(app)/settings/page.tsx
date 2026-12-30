@@ -28,6 +28,7 @@ export default function SettingsPage() {
   const [deleteWsOpen, setDeleteWsOpen] = React.useState(false);
 
   React.useEffect(() => {
+    document.title = 'Settings — FlowForge AI';
     const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     setTimezone(browserTz);
 

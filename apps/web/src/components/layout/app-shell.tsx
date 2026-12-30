@@ -26,6 +26,7 @@ import {
   Settings,
   Sun,
   Workflow,
+  X,
 } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Button } from '@/components/ui/button';
@@ -42,7 +43,7 @@ const NAV_ITEMS = [
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
   { href: '/guide', label: 'How to Use', icon: HelpCircle },
   { href: '/settings', label: 'Settings', icon: Settings },
-  { href: '/docs', label: 'Documentation', icon: BookOpen },
+  { href: '/docs', label: 'Help Center', icon: BookOpen },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -58,6 +59,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     activeWorkspace,
     setActiveWorkspaceId,
     refreshWorkspaces,
+    loadingWorkspaces,
+    workspaceError,
     toast,
   } = useApp();
 
@@ -87,10 +90,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [submitting, setSubmitting] = React.useState(false);
 
   React.useEffect(() => {
+    setMobileOpen(false);
+    setWsMenuOpen(false);
+    setNotifOpen(false);
+  }, [pathname]);
+
+  React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setMobileOpen(false);
+        setWsMenuOpen(false);
+        setNotifOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -204,31 +217,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      {/* Mobile backdrop */}
+    <div className="flex min-h-screen overflow-x-hidden bg-[var(--bg)] text-[var(--text)]">
+      {/* Mobile / Tablet backdrop */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          aria-hidden="true"
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] lg:hidden"
           onClick={() => setMobileOpen(false)}
         />
       )}
 
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-all duration-200 lg:static ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
+        aria-label="Primary Navigation"
+        className={`fixed inset-y-0 left-0 z-50 flex max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 ${
+          sidebarCollapsed ? 'lg:w-16 w-60' : 'w-60'
+        } ${mobileOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full pointer-events-none lg:pointer-events-auto lg:translate-x-0'}`}
       >
         {/* Logo */}
         <div className="flex h-14 items-center justify-between border-b border-[var(--border)] px-3">
-          <Link href="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
+          <Link
+            href="/dashboard"
+            onClick={() => setMobileOpen(false)}
+            className="flex min-w-0 items-center gap-2.5 overflow-hidden"
+          >
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-400">
               <Workflow className="h-4 w-4" />
             </div>
-            {!sidebarCollapsed && (
+            {(!sidebarCollapsed || mobileOpen) && (
               <span className="truncate text-sm font-semibold tracking-tight">FlowForge AI</span>
             )}
           </Link>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close menu"
+            className="inline-flex rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={toggleSidebar}
@@ -244,7 +271,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Workspace Switcher */}
-        {!sidebarCollapsed && (
+        {(!sidebarCollapsed || mobileOpen) && (
           <div className="relative border-b border-[var(--border)] p-2.5">
             <button
               type="button"
@@ -252,7 +279,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="flex w-full items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-left text-xs hover:border-violet-500/40"
             >
               <span className="truncate font-medium">
-                {activeWorkspace?.name ?? 'Loading workspace...'}
+                {activeWorkspace?.name ??
+                  (loadingWorkspaces
+                    ? 'Loading workspace…'
+                    : workspaceError
+                      ? 'Workspace error'
+                      : 'No workspace')}
               </span>
               <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             </button>
@@ -310,7 +342,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                {(!sidebarCollapsed || mobileOpen) && <span className="truncate">{item.label}</span>}
               </Link>
             );
           })}
@@ -329,18 +361,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ) : (
               <Moon className="h-4 w-4 shrink-0" />
             )}
-            {!sidebarCollapsed && <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>}
+            {(!sidebarCollapsed || mobileOpen) && (
+              <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+            )}
           </button>
 
           <Link
-            href="/docs"
+            href="/guide"
+            onClick={() => setMobileOpen(false)}
             className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
           >
             <HelpCircle className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>Help &amp; support</span>}
+            {(!sidebarCollapsed || mobileOpen) && <span>Help &amp; support</span>}
           </Link>
 
-          {!sidebarCollapsed && session?.user && (
+          {(!sidebarCollapsed || mobileOpen) && session?.user && (
             <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-2">
               <p className="truncate text-xs font-medium">{session.user.name ?? 'User'}</p>
               <p className="truncate text-[11px] text-[var(--text-muted)]">{session.user.email}</p>
@@ -355,25 +390,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>Log out</span>}
+            {(!sidebarCollapsed || mobileOpen) && <span>Log out</span>}
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
         {/* Top Nav */}
         <header className="flex h-14 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--surface)] px-4 lg:px-6">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open menu"
-              className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] lg:hidden"
+              aria-expanded={mobileOpen}
+              className="shrink-0 rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs">
+            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 truncate text-xs">
               {breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={crumb.href}>
                   {idx > 0 && <span className="text-[var(--text-muted)]">/</span>}

@@ -117,7 +117,7 @@ function getConfigSummary(nodeType: string, config: Record<string, unknown>): st
     case 'http_request':
       return `${String(config.method ?? 'GET')} ${String(config.url ?? '').slice(0, 32)}`;
     case 'ai_text_processor':
-      return `${String(config.model ?? 'gemini-2.5-flash')}`;
+      return `${String(config.model ?? 'gemini-3.5-flash-lite')}`;
     case 'if_else':
       return `${String(config.leftOperand ?? '')} ${String(config.operator ?? 'equals')} ${String(config.rightOperand ?? '')}`;
     case 'filter':

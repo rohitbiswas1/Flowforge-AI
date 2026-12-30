@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -17,6 +17,16 @@ export interface RequiredCredentialNeed {
   statusMessage: string;
   existingHealthyCredentialId?: string;
   existingHealthyCredentialName?: string;
+}
+
+export interface WorkflowSetupBlocker {
+  nodeId?: string;
+  nodeLabel: string;
+  field?: string;
+  fieldLabel?: string;
+  placeholder?: string;
+  code: string;
+  message: string;
 }
 
 const PROVIDER_META: Record<
@@ -44,7 +54,7 @@ const PROVIDER_META: Record<
     label: 'GitHub',
     supportsOAuth: true,
     supportsApiKey: true,
-    keyUrl: 'https://github.com/settings/tokens',
+    keyUrl: 'https://github.com/settings/tokens?type=beta',
     keyLinkLabel: 'Create GitHub Personal Access Token',
     keyPlaceholder: 'github_pat_...',
   },
@@ -77,19 +87,26 @@ export function CredentialSetupModal({
   onClose,
   workspaceId,
   needs,
+  blockers = [],
   onBeforeOAuthRedirect,
   onAttachCredential,
+  onApplyBlockerConfig,
+  onInspectNode,
   onAllResolved,
 }: {
   open: boolean;
   onClose: () => void;
   workspaceId: string;
   needs: RequiredCredentialNeed[];
+  blockers?: WorkflowSetupBlocker[];
   onBeforeOAuthRedirect: () => Promise<void>;
   onAttachCredential: (nodeId: string, credentialId: string) => void;
+  onApplyBlockerConfig?: (nodeId: string, field: string, value: string) => void;
+  onInspectNode?: (nodeId: string) => void;
   onAllResolved: () => void;
 }) {
   const [secretsByNode, setSecretsByNode] = React.useState<Record<string, string>>({});
+  const [blockerValues, setBlockerValues] = React.useState<Record<string, string>>({});
   const [savingNodeId, setSavingNodeId] = React.useState<string | null>(null);
   const [oauthLoadingProvider, setOauthLoadingProvider] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -145,7 +162,7 @@ export function CredentialSetupModal({
         return;
       }
       onAttachCredential(need.nodeId, body.credential.id);
-      if (needs.length <= 1) {
+      if (needs.length <= 1 && blockers.length === 0) {
         onAllResolved();
       }
     } finally {
@@ -153,14 +170,36 @@ export function CredentialSetupModal({
     }
   }
 
+  function handleSaveBlockerField(blocker: WorkflowSetupBlocker) {
+    if (!blocker.nodeId || !blocker.field || !onApplyBlockerConfig) return;
+    const key = `${blocker.nodeId}:${blocker.field}`;
+    const value = (blockerValues[key] ?? '').trim();
+    if (!value) {
+      setError(`Please enter ${blocker.fieldLabel ?? blocker.field} for "${blocker.nodeLabel}".`);
+      return;
+    }
+    setError(null);
+    onApplyBlockerConfig(blocker.nodeId, blocker.field, value);
+    if (needs.length === 0 && blockers.length <= 1) {
+      onAllResolved();
+    }
+  }
+
+  const title =
+    needs.length > 0 && blockers.length > 0
+      ? 'Complete Workflow Setup Before Running'
+      : blockers.length > 0
+        ? 'Fix Missing Configuration Before Running'
+        : 'Connect Required Accounts';
+
+  const description =
+    blockers.length > 0
+      ? 'Resolve every missing connection and required step parameter below before running.'
+      : 'Connect or reconnect your own workspace credentials below to run this workflow.';
+
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="Connect Required Accounts"
-      description="Connect or reconnect your own workspace credentials below to run this workflow."
-    >
-      <div className="space-y-3">
+    <Dialog open={open} onClose={onClose} title={title} description={description}>
+      <div className="max-h-[70vh] space-y-3 overflow-y-auto pr-1">
         {error && (
           <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
             {error}
@@ -204,7 +243,7 @@ export function CredentialSetupModal({
                     size="sm"
                     onClick={() => {
                       onAttachCredential(need.nodeId, need.existingHealthyCredentialId!);
-                      if (needs.length <= 1) onAllResolved();
+                      if (needs.length <= 1 && blockers.length === 0) onAllResolved();
                     }}
                   >
                     Use &amp; Continue
@@ -264,6 +303,48 @@ export function CredentialSetupModal({
                     </Button>
                   </div>
                 </div>
+              )}
+            </div>
+          );
+        })}
+
+        {blockers.map((b, idx) => {
+          const valKey = b.nodeId && b.field ? `${b.nodeId}:${b.field}` : '';
+          return (
+            <div
+              key={`${b.code}-${b.nodeId ?? idx}-${b.field ?? idx}`}
+              className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="font-semibold text-[var(--text)]">{b.nodeLabel}</span>
+                </div>
+                <Badge tone="amber">Required Field</Badge>
+              </div>
+              <p className="text-[11px] text-amber-200">{b.message}</p>
+
+              {b.nodeId && b.field && onApplyBlockerConfig ? (
+                <div className="flex gap-2 pt-1">
+                  <Input
+                    value={blockerValues[valKey] ?? ''}
+                    onChange={(e) =>
+                      setBlockerValues((prev) => ({ ...prev, [valKey]: e.target.value }))
+                    }
+                    placeholder={b.placeholder ?? `Enter ${b.fieldLabel ?? b.field}...`}
+                    className="h-8 text-xs"
+                  />
+                  <Button size="sm" onClick={() => handleSaveBlockerField(b)}>
+                    Save
+                  </Button>
+                </div>
+              ) : (
+                b.nodeId &&
+                onInspectNode && (
+                  <Button size="sm" variant="outline" onClick={() => onInspectNode(b.nodeId!)}>
+                    Edit in Node Inspector
+                  </Button>
+                )
               )}
             </div>
           );

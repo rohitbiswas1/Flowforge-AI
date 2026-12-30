@@ -8,6 +8,8 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+import { ErrorRetryState } from '@/components/ui/error-retry';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface ExecutionRecord {
   id: string;
@@ -38,32 +40,55 @@ function statusTone(status: ExecutionRecord['status']) {
 
 export default function ExecutionsPage() {
   const router = useRouter();
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
   const [executions, setExecutions] = React.useState<ExecutionRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
   const [status, setStatus] = React.useState('ALL');
 
+  React.useEffect(() => {
+    document.title = 'Executions — FlowForge AI';
+  }, []);
+
   const loadExecutions = React.useCallback(async () => {
-    if (!activeWorkspace) return;
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
+      }
+      return;
+    }
     setLoading(true);
+    setError(null);
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (status !== 'ALL') params.set('status', status);
 
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/executions?${params.toString()}`,
         { cache: 'no-store' },
+        12000,
       );
-      if (res.ok) {
-        const body = (await res.json()) as { executions: ExecutionRecord[] };
-        setExecutions(body.executions);
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load executions.'));
+        return;
       }
+      const body = (await res.json()) as { executions: ExecutionRecord[] };
+      setExecutions(body.executions);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load executions.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, search, status]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized, search, status]);
 
   React.useEffect(() => {
     void loadExecutions();
@@ -135,6 +160,19 @@ export default function ExecutionsPage() {
 
       {loading ? (
         <Skeleton className="h-48 w-full" />
+      ) : workspaceError || error ? (
+        <ErrorRetryState
+          title="Could not load executions"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadExecutions();
+            }
+          }}
+        />
       ) : executions.length === 0 ? (
         <EmptyState
           icon={<Activity className="h-4 w-4" />}

@@ -4,9 +4,12 @@ import { AppProvider } from '@/components/providers/app-provider';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'FlowForge AI — Automate Anything. Code Nothing.',
+  title: {
+    default: 'FlowForge AI — Automate Anything. Code Nothing.',
+    template: '%s — FlowForge AI',
+  },
   description:
-    'Open-source intelligent automation platform with a visual DAG workflow builder, custom execution engine, and schema-validated AI workflow generation.',
+    'Visual workflow automation platform with AI workflow generation, automatic error recovery, and private workspace credentials.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

@@ -2,12 +2,14 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, LayoutTemplate, Plus, Search } from 'lucide-react';
+import { LayoutTemplate, Plus, Search } from 'lucide-react';
 import { TEMPLATE_CATEGORIES } from '@flowforge/shared';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+import { ErrorRetryState } from '@/components/ui/error-retry';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface TemplateRecord {
   id: string;
@@ -24,20 +26,43 @@ export default function TemplatesPage() {
   const { activeWorkspace, toast } = useApp();
   const [templates, setTemplates] = React.useState<TemplateRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [category, setCategory] = React.useState('All');
   const [search, setSearch] = React.useState('');
 
   React.useEffect(() => {
-    setLoading(true);
-    const params = new URLSearchParams();
-    if (category !== 'All') params.set('category', category);
-    if (search.trim()) params.set('search', search.trim());
+    document.title = 'Templates — FlowForge AI';
+  }, []);
 
-    fetch(`/api/backend/templates?${params.toString()}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : { templates: [] }))
-      .then((d: { templates: TemplateRecord[] }) => setTemplates(d.templates))
-      .finally(() => setLoading(false));
+  const loadTemplates = React.useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      if (category !== 'All') params.set('category', category);
+      if (search.trim()) params.set('search', search.trim());
+
+      const res = await fetchWithTimeout(
+        `/api/backend/templates?${params.toString()}`,
+        { cache: 'no-store' },
+        12000,
+      );
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load templates.'));
+        return;
+      }
+      const d = (await res.json()) as { templates: TemplateRecord[] };
+      setTemplates(d.templates);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load templates.');
+    } finally {
+      setLoading(false);
+    }
   }, [category, search]);
+
+  React.useEffect(() => {
+    void loadTemplates();
+  }, [loadTemplates]);
 
   async function handleUseTemplate(templateId: string) {
     if (!activeWorkspace) return;
@@ -98,6 +123,13 @@ export default function TemplatesPage() {
           <Skeleton className="h-44 w-full" />
           <Skeleton className="h-44 w-full" />
         </div>
+      ) : error ? (
+        <ErrorRetryState
+          title="Could not load templates"
+          message={error}
+          retrying={loading}
+          onRetry={() => void loadTemplates()}
+        />
       ) : templates.length === 0 ? (
         <EmptyState
           icon={<LayoutTemplate className="h-4 w-4" />}
@@ -116,15 +148,6 @@ export default function TemplatesPage() {
                 <p className="text-xs leading-relaxed text-[var(--text-muted)]">
                   {tpl.description}
                 </p>
-                {tpl.unimplementedNodes.length > 0 && (
-                  <div className="flex items-start gap-1.5 rounded border border-amber-500/20 bg-amber-500/5 p-2 text-[11px] text-amber-400">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      Node runtime &amp; integrations ({tpl.unimplementedNodes.join(', ')}) arrive
-                      in Phases 4–6.
-                    </span>
-                  </div>
-                )}
               </div>
               <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-3">
                 <span className="text-[11px] text-[var(--text-muted)]">

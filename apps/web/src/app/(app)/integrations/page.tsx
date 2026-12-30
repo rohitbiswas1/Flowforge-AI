@@ -21,6 +21,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, Skeleton } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
+import { ErrorRetryState } from '@/components/ui/error-retry';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface IntegrationCatalogView extends IntegrationDefinition {
   status: 'CONNECTED' | 'NOT_CONNECTED' | 'COMING_SOON' | 'CONFIGURATION_REQUIRED';
@@ -60,29 +62,53 @@ function ProviderIcon({ icon }: { icon: string }) {
 }
 
 export default function IntegrationsPage() {
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
   const [items, setItems] = React.useState<IntegrationCatalogView[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
   const [category, setCategory] = React.useState('All');
   const [selected, setSelected] = React.useState<IntegrationCatalogView | null>(null);
   const [verifying, setVerifying] = React.useState<string | null>(null);
 
+  React.useEffect(() => {
+    document.title = 'Integrations — FlowForge AI';
+  }, []);
+
   const loadIntegrations = React.useCallback(async () => {
-    if (!activeWorkspace) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/integrations`, {
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const d = (await res.json()) as { integrations: IntegrationCatalogView[] };
-        setItems(d.integrations);
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
       }
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchWithTimeout(
+        `/api/backend/workspaces/${activeWorkspace.id}/integrations`,
+        { cache: 'no-store' },
+        12000,
+      );
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load integrations.'));
+        return;
+      }
+      const d = (await res.json()) as { integrations: IntegrationCatalogView[] };
+      setItems(d.integrations);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load integrations.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized]);
 
   React.useEffect(() => {
     void loadIntegrations();
@@ -198,6 +224,19 @@ export default function IntegrationsPage() {
           <Skeleton className="h-44 w-full" />
           <Skeleton className="h-44 w-full" />
         </div>
+      ) : workspaceError || error ? (
+        <ErrorRetryState
+          title="Could not load integrations"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadIntegrations();
+            }
+          }}
+        />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((item) => {

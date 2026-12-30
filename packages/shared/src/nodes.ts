@@ -100,7 +100,7 @@ export const JsonParserConfigSchema = z.object({
 
 export const AiTextProcessorConfigSchema = z.object({
   provider: z.enum(['gemini']).default('gemini'),
-  model: z.string().trim().min(1, 'Model identifier is required').default('gemini-2.5-flash'),
+  model: z.string().trim().min(1, 'Model identifier is required').default('gemini-3.5-flash-lite'),
   prompt: z.string().trim().min(1, 'Prompt is required').max(8000).default('Summarize the input data.'),
   temperature: z.coerce.number().min(0).max(2).default(0.3),
   maxOutputTokens: z.coerce.number().int().min(16).max(8192).default(1024),
@@ -226,8 +226,9 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         name: 'timezone',
         label: 'Timezone',
         type: 'text',
-        placeholder: 'UTC',
+        placeholder: 'Asia/Kolkata',
         required: true,
+        helperText: 'IANA timezone (e.g. Asia/Kolkata, America/New_York, UTC). Defaults to your local timezone.',
       },
     ],
     executionAvailable: true,
@@ -412,7 +413,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     configSchema: AiTextProcessorConfigSchema,
     defaultConfig: {
       provider: 'gemini',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       prompt: 'Summarize the input data.',
       temperature: 0.3,
       maxOutputTokens: 1024,

@@ -197,17 +197,20 @@ export function diagnoseWorkflow(params: {
         recommendedSolution: recommendation,
         autoFixAvailable: true,
       });
-    } else if (issue.severity === 'error') {
+    } else {
       addFinding(findings, seen, {
         code: issue.code,
-        severity: 'error',
-        category: 'config',
+        severity: issue.severity === 'error' ? 'error' : 'warning',
+        category: issue.code === 'MISSING_CREDENTIAL' ? 'credentials' : 'config',
         affectedNodeId: node?.id,
         affectedNodeLabel: node?.label,
         rootCause: issue.message,
-        evidence: `Graph validation issue (${issue.code})`,
-        recommendedSolution: 'Fix the graph structure or missing connections in the visual editor.',
-        autoFixAvailable: true,
+        evidence: `Graph validation ${issue.severity} (${issue.code})`,
+        recommendedSolution:
+          issue.code === 'MISSING_CREDENTIAL'
+            ? 'Connect or select an account credential in the Node Inspector.'
+            : 'Fix this validation issue in the visual workflow editor.',
+        autoFixAvailable: issue.code !== 'MISSING_CREDENTIAL',
       });
     }
   }

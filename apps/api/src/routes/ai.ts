@@ -76,7 +76,10 @@ export function createAiRouter(
             env,
           }).catch(() => null);
           if (resolved?.apiKey) {
-            const liveModels = await listAvailableGeminiModels(resolved.apiKey);
+            const liveModels = await Promise.race([
+              listAvailableGeminiModels(resolved.apiKey),
+              new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 1500)),
+            ]);
             if (liveModels.length > 0) {
               suggestedModels = liveModels.includes(env.GEMINI_DEFAULT_MODEL)
                 ? [env.GEMINI_DEFAULT_MODEL, ...liveModels.filter((m) => m !== env.GEMINI_DEFAULT_MODEL)]
@@ -123,11 +126,37 @@ export function createAiRouter(
           await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
         }
 
-        const healthyCreds = await prisma.credential.findMany({
-          where: { workspaceId, healthStatus: 'HEALTHY' },
-          orderBy: { createdAt: 'desc' },
-          select: { id: true, provider: true, accountEmail: true },
-        });
+        const [healthyCreds, userRecord] = await Promise.all([
+          prisma.credential.findMany({
+            where: { workspaceId, healthStatus: 'HEALTHY' },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, provider: true, accountEmail: true },
+          }),
+          prisma.user.findUnique({
+            where: { id: req.authUser!.id },
+            select: { timezone: true },
+          }),
+        ]);
+
+        const effectiveTimezone =
+          data.timezone && data.timezone !== 'UTC'
+            ? data.timezone
+            : userRecord?.timezone && userRecord.timezone !== 'UTC'
+              ? userRecord.timezone
+              : data.timezone || userRecord?.timezone || 'UTC';
+
+        if (
+          data.timezone &&
+          data.timezone !== 'UTC' &&
+          userRecord?.timezone === 'UTC'
+        ) {
+          await prisma.user
+            .update({
+              where: { id: req.authUser!.id },
+              data: { timezone: data.timezone },
+            })
+            .catch(() => {});
+        }
 
         const proposal = await generateWorkflowWithAi({
           prompt: data.prompt,
@@ -138,6 +167,7 @@ export function createAiRouter(
           maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
           workspaceDefaults: {
             connectedCredentials: healthyCreds,
+            userTimezone: effectiveTimezone,
           },
         });
 

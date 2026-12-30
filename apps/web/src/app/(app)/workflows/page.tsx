@@ -21,7 +21,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
+import { ErrorRetryState } from '@/components/ui/error-retry';
 import { Input } from '@/components/ui/input';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface WorkflowRecord {
   id: string;
@@ -36,10 +38,18 @@ interface WorkflowRecord {
 
 export default function WorkflowsPage() {
   const router = useRouter();
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
 
   const [workflows, setWorkflows] = React.useState<WorkflowRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('ALL');
   const [sortBy, setSortBy] = React.useState<'updatedAt' | 'createdAt'>('updatedAt');
@@ -56,26 +66,41 @@ export default function WorkflowsPage() {
 
   const [deleteTarget, setDeleteTarget] = React.useState<WorkflowRecord | null>(null);
 
+  React.useEffect(() => {
+    document.title = 'Workflows — FlowForge AI';
+  }, []);
+
   const loadWorkflows = React.useCallback(async () => {
-    if (!activeWorkspace) return;
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
+      }
+      return;
+    }
     setLoading(true);
+    setError(null);
     try {
       const params = new URLSearchParams({ sortBy, sortOrder: 'desc' });
       if (search.trim()) params.set('search', search.trim());
       if (statusFilter !== 'ALL') params.set('status', statusFilter);
 
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/workflows?${params.toString()}`,
         { cache: 'no-store' },
+        12000,
       );
-      if (res.ok) {
-        const body = (await res.json()) as { workflows: WorkflowRecord[] };
-        setWorkflows(body.workflows);
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load workflows.'));
+        return;
       }
+      const body = (await res.json()) as { workflows: WorkflowRecord[] };
+      setWorkflows(body.workflows);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load workflows.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, search, statusFilter, sortBy]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized, search, statusFilter, sortBy]);
 
   React.useEffect(() => {
     void loadWorkflows();
@@ -255,6 +280,19 @@ export default function WorkflowsPage() {
           <Skeleton className="h-36 w-full" />
           <Skeleton className="h-36 w-full" />
         </div>
+      ) : workspaceError || error ? (
+        <ErrorRetryState
+          title="Could not load workflows"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadWorkflows();
+            }
+          }}
+        />
       ) : workflows.length === 0 ? (
         <EmptyState
           icon={<WorkflowIcon className="h-4 w-4" />}
@@ -467,6 +505,7 @@ export default function WorkflowsPage() {
           }
           const body = (await res.json()) as { workflow: { id: string } };
           toast('AI workflow saved as draft', 'success');
+          router.refresh();
           router.push(`/workflows/${body.workflow.id}/editor`);
         }}
       />

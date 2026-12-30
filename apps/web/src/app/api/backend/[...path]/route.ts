@@ -28,7 +28,8 @@ async function proxyRequest(
   }
 
   const { path } = await context.params;
-  const targetUrl = new URL(`${API_URL}/api/v1/${path.join('/')}`);
+  const joinedPath = path.join('/');
+  const targetUrl = new URL(`${API_URL}/api/v1/${joinedPath}`);
   req.nextUrl.searchParams.forEach((value, key) => {
     targetUrl.searchParams.append(key, value);
   });
@@ -44,38 +45,60 @@ async function proxyRequest(
 
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
   const body = hasBody ? await req.text() : undefined;
+  const isLongRunning =
+    joinedPath.includes('/ai/') ||
+    joinedPath.includes('/doctor/') ||
+    joinedPath.includes('/stream');
+  const timeoutMs = joinedPath.includes('/stream') ? 120_000 : isLongRunning ? 55_000 : 18_000;
 
-  const upstream = await fetch(targetUrl.toString(), {
-    method: req.method,
-    headers,
-    body,
-    cache: 'no-store',
-  });
+  try {
+    const upstream = await fetch(targetUrl.toString(), {
+      method: req.method,
+      headers,
+      body,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
 
-  if (upstream.status === 204) {
-    return new NextResponse(null, { status: 204 });
-  }
+    if (upstream.status === 204) {
+      return new NextResponse(null, { status: 204 });
+    }
 
-  const upstreamContentType = upstream.headers.get('content-type') || 'application/json';
-  if (upstreamContentType.includes('text/event-stream') && upstream.body) {
-    return new NextResponse(upstream.body, {
+    const upstreamContentType = upstream.headers.get('content-type') || 'application/json';
+    if (upstreamContentType.includes('text/event-stream') && upstream.body) {
+      return new NextResponse(upstream.body, {
+        status: upstream.status,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    }
+
+    const text = await upstream.text();
+    return new NextResponse(text, {
       status: upstream.status,
       headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
+        'Content-Type': upstreamContentType,
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
       },
     });
+  } catch (err) {
+    const msg = (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError'
+      ? 'The backend service took too long to respond. Please retry in a moment.'
+      : 'Unable to reach the FlowForge API service. Please try again shortly.';
+    return NextResponse.json(
+      {
+        error: {
+          code: (err as Error)?.name === 'TimeoutError' ? 'UPSTREAM_TIMEOUT' : 'SERVICE_UNAVAILABLE',
+          message: msg,
+        },
+      },
+      { status: (err as Error)?.name === 'TimeoutError' ? 504 : 503 },
+    );
   }
-
-  const text = await upstream.text();
-  return new NextResponse(text, {
-    status: upstream.status,
-    headers: {
-      'Content-Type': upstreamContentType,
-    },
-  });
 }
 
 export const GET = proxyRequest;

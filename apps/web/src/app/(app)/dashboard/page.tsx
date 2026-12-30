@@ -18,6 +18,8 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+import { ErrorRetryState } from '@/components/ui/error-retry';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface DashboardData {
   stats: {
@@ -57,29 +59,67 @@ interface DashboardData {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
   const [data, setData] = React.useState<DashboardData | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [aiOpen, setAiOpen] = React.useState(false);
 
+  React.useEffect(() => {
+    document.title = 'Dashboard — FlowForge AI';
+  }, []);
+
   const loadDashboard = React.useCallback(async () => {
-    if (!activeWorkspace) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/dashboard`, {
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        setData((await res.json()) as DashboardData);
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
       }
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchWithTimeout(
+        `/api/backend/workspaces/${activeWorkspace.id}/dashboard`,
+        { cache: 'no-store' },
+        12000,
+      );
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load dashboard overview.'));
+        return;
+      }
+      setData((await res.json()) as DashboardData);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load dashboard overview.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized]);
 
   React.useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  React.useEffect(() => {
+    const onFocus = () => {
+      if (activeWorkspace && document.visibilityState !== 'hidden') {
+        void loadDashboard();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [activeWorkspace, loadDashboard]);
 
   async function useQuickTemplate(templateId: string) {
     if (!activeWorkspace) return;
@@ -116,6 +156,21 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {(workspaceError || error) && !loading && (
+        <ErrorRetryState
+          title="Could not load dashboard"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadDashboard();
+            }
+          }}
+        />
+      )}
 
       {/* Metrics */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -249,7 +304,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Recent Executions & Quick-Start Templates */}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className={`grid gap-6 ${data && data.quickTemplates.length > 0 ? 'lg:grid-cols-2' : ''}`}>
         <Card className="p-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-sm font-medium">Recent Executions</h2>
@@ -275,30 +330,32 @@ export default function DashboardPage() {
           )}
         </Card>
 
-        <Card className="p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-medium">Quick-Start Templates</h2>
-            <Link href="/templates" className="text-xs text-violet-400 hover:underline">
-              All templates
-            </Link>
-          </div>
-          <div className="space-y-2.5">
-            {(data?.quickTemplates ?? []).map((tpl) => (
-              <div
-                key={tpl.id}
-                className="flex items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium">{tpl.title}</p>
-                  <p className="truncate text-[11px] text-[var(--text-muted)]">{tpl.category}</p>
+        {data && data.quickTemplates.length > 0 && (
+          <Card className="p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-medium">Quick-Start Templates</h2>
+              <Link href="/templates" className="text-xs text-violet-400 hover:underline">
+                All templates
+              </Link>
+            </div>
+            <div className="space-y-2.5">
+              {data.quickTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium">{tpl.title}</p>
+                    <p className="truncate text-[11px] text-[var(--text-muted)]">{tpl.category}</p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => useQuickTemplate(tpl.id)}>
+                    <LayoutTemplate className="h-3.5 w-3.5" /> Use
+                  </Button>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => useQuickTemplate(tpl.id)}>
-                  <LayoutTemplate className="h-3.5 w-3.5" /> Use
-                </Button>
-              </div>
-            ))}
-          </div>
-        </Card>
+              ))}
+            </div>
+          </Card>
+        )}
       </div>
 
       <AiWorkflowModal
@@ -307,7 +364,7 @@ export default function DashboardPage() {
         mode="generate"
         onApply={async (proposal: AiProposal, promptText: string) => {
           if (!activeWorkspace) return;
-          const res = await fetch(
+          const res = await fetchWithTimeout(
             `/api/backend/workspaces/${activeWorkspace.id}/ai/approve-draft`,
             {
               method: 'POST',
@@ -317,6 +374,7 @@ export default function DashboardPage() {
                 promptSummary: promptText.slice(0, 200),
               }),
             },
+            15000,
           );
           if (!res.ok) {
             const errBody = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -324,6 +382,7 @@ export default function DashboardPage() {
           }
           const body = (await res.json()) as { workflow: { id: string } };
           toast('AI workflow saved as draft', 'success');
+          router.refresh();
           router.push(`/workflows/${body.workflow.id}/editor`);
         }}
       />

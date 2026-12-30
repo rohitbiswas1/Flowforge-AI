@@ -49,6 +49,19 @@ export function LoginForm({ initialOAuth }: { initialOAuth: OAuthProvidersState 
       });
 
       if (res?.error) {
+        const code = (res as { code?: string }).code;
+        if (code === 'oauth_google') {
+          setError(
+            'This account uses Google sign-in. Click "Google" below to sign in, or use Forgot password to set a password.',
+          );
+          return;
+        }
+        if (code === 'oauth_github') {
+          setError(
+            'This account uses GitHub sign-in. Click "GitHub" below to sign in, or use Forgot password to set a password.',
+          );
+          return;
+        }
         setError('Invalid email or password. Please check your credentials and try again.');
         return;
       }
@@ -101,9 +114,14 @@ export function LoginForm({ initialOAuth }: { initialOAuth: OAuthProvidersState 
           />
 
           <div className="space-y-1.5">
-            <label htmlFor="password" className="block text-xs font-medium text-[var(--text-muted)]">
-              Password
-            </label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="password" className="block text-xs font-medium text-[var(--text-muted)]">
+                Password
+              </label>
+              <Link href="/forgot-password" className="text-[11px] text-violet-400 hover:underline">
+                Forgot password?
+              </Link>
+            </div>
             <div className="relative">
               <input
                 id="password"

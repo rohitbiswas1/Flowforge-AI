@@ -55,6 +55,7 @@ import {
 import {
   CredentialSetupModal,
   type RequiredCredentialNeed,
+  type WorkflowSetupBlocker,
 } from '@/components/editor/credential-setup-modal';
 import {
   DoctorModal,
@@ -67,7 +68,9 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { ErrorRetryState } from '@/components/ui/error-retry';
 import { Input } from '@/components/ui/input';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 import { FlowForgeNode, type FlowCanvasNode } from './flow-node';
 import { NodeLibrary } from './node-library';
 import { NodeInspector, type CredentialOption } from './node-inspector';
@@ -172,12 +175,49 @@ function fromCanvasGraph(nodes: FlowCanvasNode[], edges: Edge[]): {
   };
 }
 
+function computeDraftSnapshot(params: {
+  name: string;
+  description: string | null;
+  privacyMode: boolean;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+}): string {
+  return JSON.stringify({
+    name: params.name.trim() || 'Untitled Workflow',
+    description: params.description ?? null,
+    privacyMode: params.privacyMode,
+    nodes: params.nodes.map((n) => ({
+      id: n.id,
+      type: n.type,
+      label: n.label,
+      position: n.position,
+      config: n.config ?? {},
+      credentialId: n.credentialId ?? null,
+    })),
+    edges: params.edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: e.sourceHandle ?? null,
+      targetHandle: e.targetHandle ?? null,
+    })),
+  });
+}
+
 function EditorInner({ workflowId }: { workflowId: string }) {
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
   const reactFlow = useReactFlow<FlowCanvasNode, Edge>();
   const readOnly = activeWorkspace?.role === 'VIEWER';
 
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [workflowName, setWorkflowName] = React.useState('Untitled Workflow');
   const [workflowDesc, setWorkflowDesc] = React.useState<string | null>(null);
   const [workflowStatus, setWorkflowStatus] = React.useState('DRAFT');
@@ -214,6 +254,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
   const [credModalOpen, setCredModalOpen] = React.useState(false);
   const [credNeeds, setCredNeeds] = React.useState<RequiredCredentialNeed[]>([]);
+  const [runBlockers, setRunBlockers] = React.useState<WorkflowSetupBlocker[]>([]);
   const [serverGeminiConfigured, setServerGeminiConfigured] = React.useState(false);
   const [writeConfirmOpen, setWriteConfirmOpen] = React.useState(false);
   const [aiModalOpen, setAiModalOpen] = React.useState(false);
@@ -234,9 +275,14 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   reactFlowRef.current = reactFlow;
   const saveSeqRef = React.useRef(0);
   const skipNextAutoSaveRef = React.useRef(true);
+  const lastSavedSnapshotRef = React.useRef('');
   const revisionRef = React.useRef(1);
   revisionRef.current = revision;
   const activeWorkspaceId = activeWorkspace?.id;
+
+  React.useEffect(() => {
+    document.title = workflowName ? `${workflowName} — FlowForge AI` : 'Workflow Editor — FlowForge AI';
+  }, [workflowName]);
 
   const openNodeContextMenu = React.useCallback((e: React.MouseEvent, nodeId: string) => {
     setContextMenu({ x: e.clientX, y: e.clientY, nodeId });
@@ -290,22 +336,34 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   // Load workflow & credentials
   const loadWorkflow = React.useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
+      }
+      return;
+    }
     setLoading(true);
+    setLoadError(null);
     try {
       const [wfRes, credRes, aiStatusRes] = await Promise.all([
-        fetch(`/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`, {
-          cache: 'no-store',
-        }),
-        fetch(`/api/backend/workspaces/${activeWorkspaceId}/credentials`, {
-          cache: 'no-store',
-        }),
-        fetch(`/api/backend/workspaces/${activeWorkspaceId}/ai/status`, {
-          cache: 'no-store',
-        }),
+        fetchWithTimeout(
+          `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`,
+          { cache: 'no-store' },
+          15000,
+        ),
+        fetchWithTimeout(
+          `/api/backend/workspaces/${activeWorkspaceId}/credentials`,
+          { cache: 'no-store' },
+          15000,
+        ),
+        fetchWithTimeout(
+          `/api/backend/workspaces/${activeWorkspaceId}/ai/status`,
+          { cache: 'no-store' },
+          10000,
+        ).catch(() => null),
       ]);
 
-      if (aiStatusRes.ok) {
+      if (aiStatusRes?.ok) {
         const aiBody = (await aiStatusRes.json()) as { serverKeyConfigured?: boolean };
         setServerGeminiConfigured(Boolean(aiBody.serverKeyConfigured));
       }
@@ -318,7 +376,9 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       }
 
       if (!wfRes.ok) {
-        toast('Failed to load workflow', 'error');
+        const errMsg = await readApiError(wfRes, 'Failed to load workflow');
+        setLoadError(errMsg);
+        toast(errMsg, 'error');
         return;
       }
 
@@ -334,6 +394,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       const initialGraph = wf.draftGraphJson ?? wf.versions[0]?.graphJson ?? { nodes: [], edges: [] };
       let initNodes = Array.isArray(initialGraph.nodes) ? initialGraph.nodes : [];
       const initEdges = Array.isArray(initialGraph.edges) ? initialGraph.edges : [];
+      let attachedFromOAuth = false;
 
       // If user just returned from OAuth connect/reconnect in this workflow, auto-attach matching healthy credential
       if (typeof window !== 'undefined') {
@@ -348,6 +409,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             initNodes = initNodes.map((n) => {
               const def = getNodeDefinition(n.type);
               if (def?.requiresCredential && def.credentialProvider === justConnected) {
+                attachedFromOAuth = true;
                 return { ...n, credentialId: healthyMatch.id };
               }
               return n;
@@ -363,21 +425,36 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
       const initVal = validateWorkflowGraph(initNodes, initEdges);
 
-      skipNextAutoSaveRef.current = true;
+      skipNextAutoSaveRef.current = !attachedFromOAuth;
+      lastSavedSnapshotRef.current = attachedFromOAuth
+        ? ''
+        : computeDraftSnapshot({
+            name: wf.name,
+            description: wf.description,
+            privacyMode: wf.privacyMode,
+            nodes: initNodes,
+            edges: initEdges,
+          });
       setNodes(toCanvasNodes(initNodes, initVal, openNodeContextMenu));
       setEdges(toCanvasEdges(initEdges));
       setHistory(createHistoryState({ nodes: initNodes, edges: initEdges }));
-      setSaveState('saved');
+      setSaveState(attachedFromOAuth ? 'unsaved' : 'saved');
 
-      if (wf.viewportJson) {
+      if (wf.viewportJson && wf.viewportJson.zoom >= 0.55) {
         setTimeout(() => {
           reactFlowRef.current.setViewport(wf.viewportJson!);
-        }, 50);
+        }, 60);
+      } else {
+        setTimeout(() => {
+          reactFlowRef.current.fitView({ padding: 0.25, minZoom: 0.65, maxZoom: 1.05, duration: 150 });
+        }, 90);
       }
+    } catch (err) {
+      setLoadError((err as Error)?.message || 'Unable to load workflow.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspaceId, workflowId, openNodeContextMenu, setEdges, setNodes, toast]);
+  }, [activeWorkspaceId, loadingWorkspaces, workspacesInitialized, workflowId, openNodeContextMenu, setEdges, setNodes, toast]);
 
   React.useEffect(() => {
     void loadWorkflow();
@@ -447,6 +524,13 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           workflow: { revision: number };
           selfHealing?: { healed: boolean; summary: string };
         };
+        lastSavedSnapshotRef.current = computeDraftSnapshot({
+          name: workflowName,
+          description: workflowDesc,
+          privacyMode,
+          nodes: graph.nodes,
+          edges: graph.edges,
+        });
         setRevision(data.workflow.revision);
         setSaveState('saved');
         if (data.selfHealing?.healed && data.selfHealing.summary) {
@@ -470,6 +554,17 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   // Debounced Auto-Save (1.5s)
   React.useEffect(() => {
     if (loading || readOnly) return;
+    const snap = computeDraftSnapshot({
+      name: workflowName,
+      description: workflowDesc,
+      privacyMode,
+      nodes: currentGraph.nodes,
+      edges: currentGraph.edges,
+    });
+    if (snap === lastSavedSnapshotRef.current) {
+      if (saveState === 'unsaved') setSaveState('saved');
+      return;
+    }
     if (skipNextAutoSaveRef.current) {
       skipNextAutoSaveRef.current = false;
       return;
@@ -479,7 +574,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       void persistDraftRef.current();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [nodes, edges, workflowName, privacyMode, loading, readOnly]);
+  }, [currentGraph, workflowName, workflowDesc, privacyMode, loading, readOnly, saveState]);
 
   // Warn before leaving with unsaved changes
   React.useEffect(() => {
@@ -1095,21 +1190,75 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     return needs;
   }
 
+  function findRunBlockers(): WorkflowSetupBlocker[] {
+    const blockers: WorkflowSetupBlocker[] = [];
+    const seen = new Set<string>();
+    const nodeById = new Map(currentGraph.nodes.map((n) => [n.id, n]));
+
+    for (const issue of validation.issues) {
+      if (issue.code === 'MISSING_CREDENTIAL') continue;
+      const node = issue.nodeId ? nodeById.get(issue.nodeId) : undefined;
+      let field: string | undefined;
+      let fieldLabel: string | undefined;
+      let placeholder: string | undefined;
+
+      if (issue.code === 'MISSING_SPREADSHEET_ID') {
+        field = 'spreadsheetIdOrUrl';
+        fieldLabel = 'Google Spreadsheet ID or URL';
+        placeholder = 'https://docs.google.com/spreadsheets/d/.../edit';
+      } else if (node && (node.type === 'gmail_create_draft' || node.type === 'gmail_send_message')) {
+        const cfg = (node.config ?? {}) as Record<string, unknown>;
+        if (!String(cfg.to ?? '').trim()) {
+          field = 'to';
+          fieldLabel = 'Recipient Email';
+          placeholder = 'recipient@example.com';
+        } else if (!String(cfg.subject ?? '').trim()) {
+          field = 'subject';
+          fieldLabel = 'Email Subject';
+          placeholder = 'Daily Summary';
+        }
+      } else if (node && node.type === 'http_request' && !String((node.config as Record<string, unknown>)?.url ?? '').trim()) {
+        field = 'url';
+        fieldLabel = 'Endpoint URL';
+        placeholder = 'https://api.service.com/endpoint';
+      }
+
+      const dedupeKey = `${issue.code}:${issue.nodeId ?? 'graph'}:${field ?? ''}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      blockers.push({
+        nodeId: issue.nodeId,
+        nodeLabel: node?.label ?? 'Workflow Graph',
+        field,
+        fieldLabel,
+        placeholder,
+        code: issue.code,
+        message: issue.message,
+      });
+    }
+
+    return blockers;
+  }
+
   async function executeWorkflowRun(skipConfirm = false, bypassCredentialPrompt = false) {
     if (!activeWorkspaceId || readOnly) return;
+    const needs = bypassCredentialPrompt ? [] : findCredentialNeeds();
+    const blockers = findRunBlockers();
+
+    if (needs.length > 0 || blockers.length > 0) {
+      setCredNeeds(needs);
+      setRunBlockers(blockers);
+      setCredModalOpen(true);
+      if (!validation.valid) {
+        setBottomOpen(true);
+      }
+      return;
+    }
+
     if (!validation.valid) {
       setBottomOpen(true);
       toast('Fix workflow validation errors before running.', 'error');
       return;
-    }
-
-    if (!bypassCredentialPrompt) {
-      const needs = findCredentialNeeds();
-      if (needs.length > 0) {
-        setCredNeeds(needs);
-        setCredModalOpen(true);
-        return;
-      }
     }
 
     const hasExternalWrite = currentGraph.nodes.some(
@@ -1201,6 +1350,25 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     return (
       <div className="flex h-[calc(100vh-3.5rem)] items-center justify-center text-xs text-[var(--text-muted)]">
         Loading visual workflow editor...
+      </div>
+    );
+  }
+
+  if (workspaceError || loadError) {
+    return (
+      <div className="mx-auto max-w-xl py-12">
+        <ErrorRetryState
+          title="Could not load workflow editor"
+          message={workspaceError ?? loadError ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadWorkflow();
+            }
+          }}
+        />
       </div>
     );
   }
@@ -1312,7 +1480,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             onClick={() => void handleOpenDoctor()}
           >
             <Stethoscope className="h-3.5 w-3.5 text-emerald-400" />
-            Doctor
+            Doctor ({validation.issues.length})
           </Button>
 
           <Button
@@ -1405,7 +1573,10 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             nodesDraggable={!readOnly}
             nodesConnectable={!readOnly}
             elementsSelectable
+            minZoom={0.4}
+            maxZoom={1.5}
             fitView
+            fitViewOptions={{ padding: 0.25, minZoom: 0.65, maxZoom: 1.05 }}
             className="bg-[var(--bg)]"
           >
             <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#3f3f46" />
@@ -1498,6 +1669,21 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               n.id === nodeId ? { ...n, credentialId } : n,
             );
             applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+          }}
+          onRequestConnectCredential={(nodeId, provider) => {
+            const targetNode = currentGraph.nodes.find((n) => n.id === nodeId);
+            setRunBlockers([]);
+            setCredNeeds([
+              {
+                nodeId,
+                nodeLabel: targetNode?.label ?? nodeId,
+                provider,
+                reason: `Connect your ${provider.replace('_', ' ')} account for "${targetNode?.label ?? nodeId}".`,
+                status: 'missing',
+                statusMessage: 'No healthy credential is selected for this step yet.',
+              },
+            ]);
+            setCredModalOpen(true);
           }}
           onDuplicate={handleDuplicateNode}
           onDelete={handleDeleteNode}
@@ -1777,6 +1963,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           onClose={() => setCredModalOpen(false)}
           workspaceId={activeWorkspaceId}
           needs={credNeeds}
+          blockers={runBlockers}
           onBeforeOAuthRedirect={async () => {
             await persistDraft();
           }}
@@ -1793,6 +1980,21 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               .then((b: { credentials?: CredentialOption[] } | null) => {
                 if (b?.credentials) setCredentials(b.credentials);
               });
+          }}
+          onApplyBlockerConfig={(targetNodeId, field, value) => {
+            const nextNodes = currentGraph.nodes.map((n) =>
+              n.id === targetNodeId
+                ? { ...n, config: { ...(n.config ?? {}), [field]: value } }
+                : n,
+            );
+            applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+            setRunBlockers((prev) =>
+              prev.filter((item) => !(item.nodeId === targetNodeId && item.field === field)),
+            );
+          }}
+          onInspectNode={(targetNodeId) => {
+            setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === targetNodeId })));
+            setCredModalOpen(false);
           }}
           onAllResolved={() => {
             setCredModalOpen(false);

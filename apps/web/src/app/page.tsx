@@ -9,30 +9,32 @@ import {
   Lock,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Workflow,
 } from 'lucide-react';
 import { APP_INFO } from '@flowforge/shared';
 
-const DEMO_NODES = [
-  { label: 'Schedule Trigger', detail: 'Daily 08:00 UTC', category: 'Trigger' },
-  { label: 'HTTP Request', detail: 'GET /internships (SSRF-guarded)', category: 'Action' },
-  { label: 'Filter Condition', detail: 'compensation == "paid"', category: 'Logic' },
-  { label: 'Save Result', detail: 'Store in workspace history', category: 'Output' },
+const PREVIEW_STEPS = [
+  { label: 'Schedule Trigger', detail: 'Every morning at 08:00 (your timezone)', category: 'Trigger' },
+  { label: 'Fetch GitHub Issues', detail: 'Pull open issues with title, state & link', category: 'Action' },
+  { label: 'Filter & Summarize', detail: 'Keep matching items or summarize with Gemini', category: 'Logic' },
+  { label: 'Append Google Sheet', detail: 'Auto-formatted headers, wrapped rows & dedupe', category: 'Output' },
 ];
 
 const EXAMPLES = [
   {
-    title: 'Daily Internship Finder',
-    description: 'Poll authorized job APIs each morning, filter for paid roles, and archive matches.',
+    title: 'Daily GitHub Issues to Sheets',
+    description:
+      'Collect open issues every morning and save formatted, duplicate-free rows with clickable links.',
   },
   {
     title: 'Website Availability Monitor',
-    description: 'Check critical HTTP endpoints on a schedule and route non-200 responses to alerts.',
+    description:
+      'Check important web links on a schedule and alert you when any page returns an error.',
   },
   {
-    title: 'Email & Issue Triage',
-    description: 'Classify inbound messages or GitHub issues and forward structured summaries.',
+    title: 'Email & Summary Assistant',
+    description:
+      'Fetch updates from your tools, summarize key highlights with AI, and prepare a Gmail draft.',
   },
 ];
 
@@ -51,7 +53,7 @@ export default function LandingPage() {
 
           <nav className="flex items-center gap-5 text-xs font-medium text-[var(--text-muted)]">
             <Link href="/docs" className="hover:text-[var(--text)]">
-              Documentation
+              Help Guide
             </Link>
             <Link href="/login" className="hover:text-[var(--text)]">
               Log in
@@ -73,15 +75,15 @@ export default function LandingPage() {
             <div className="space-y-6">
               <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs text-[var(--text-muted)]">
                 <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                <span>Open-Source • MIT License • Self-Hostable</span>
+                <span>Visual Automations • Built-in AI • Private Credentials</span>
               </div>
               <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
                 {APP_INFO.tagline}
               </h1>
               <p className="max-w-lg text-base leading-relaxed text-[var(--text-muted)]">
-                FlowForge AI is an intelligent automation platform with an original DAG execution
-                engine, schema-validated AI workflow generation, and strict workspace-level
-                security.
+                Describe what you want in plain English, Hindi, or Bengali. FlowForge AI builds the
+                workflow, checks every connection automatically, and runs it safely on your
+                schedule.
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <Link
@@ -100,24 +102,24 @@ export default function LandingPage() {
                   href="/docs"
                   className="inline-flex h-10 items-center gap-1.5 px-3 text-sm text-[var(--text-muted)] hover:text-[var(--text)]"
                 >
-                  <BookOpen className="h-4 w-4" /> Docs
+                  <BookOpen className="h-4 w-4" /> Help Guide
                 </Link>
               </div>
             </div>
 
-            {/* Clearly labeled workflow demonstration */}
+            {/* Live Workflow Preview */}
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
               <div className="mb-4 flex items-center justify-between border-b border-[var(--border)] pb-3">
                 <div className="flex items-center gap-2">
-                  <Terminal className="h-4 w-4 text-violet-400" />
-                  <span className="text-xs font-medium">Workflow Graph Preview</span>
+                  <Workflow className="h-4 w-4 text-violet-400" />
+                  <span className="text-xs font-medium">Example Workflow</span>
                 </div>
-                <span className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  Demonstration
+                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                  Ready to Run
                 </span>
               </div>
               <div className="space-y-3">
-                {DEMO_NODES.map((node, index) => (
+                {PREVIEW_STEPS.map((node, index) => (
                   <div key={node.label} className="space-y-3">
                     <div className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
                       <div>
@@ -128,15 +130,15 @@ export default function LandingPage() {
                         {node.category}
                       </span>
                     </div>
-                    {index < DEMO_NODES.length - 1 && (
+                    {index < PREVIEW_STEPS.length - 1 && (
                       <div className="ml-5 h-3 w-px bg-[var(--border)]" aria-hidden="true" />
                     )}
                   </div>
                 ))}
               </div>
               <p className="mt-4 text-[11px] text-[var(--text-muted)]">
-                Illustrative workflow demonstration. Visual canvas and live execution engine arrive
-                in Phases 3 and 4.
+                Edit any step in the visual workflow editor, dry-run with Simulate, and let
+                Workflow Doctor fix setup mistakes automatically.
               </p>
             </div>
           </div>
@@ -147,33 +149,33 @@ export default function LandingPage() {
           <div className="mb-8 max-w-2xl">
             <h2 className="text-2xl font-semibold tracking-tight">Built for reliability and control</h2>
             <p className="mt-2 text-sm text-[var(--text-muted)]">
-              Designed from first principles to avoid per-task pricing cliffs, opaque black-box
-              debugging, and unvalidated AI execution.
+              Create automations without coding, test them before running, and keep full control
+              over your connected accounts.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
               <Cpu className="mb-3 h-5 w-5 text-violet-400" />
-              <h3 className="text-sm font-medium">Deterministic DAG Engine</h3>
+              <h3 className="text-sm font-medium">Automatic Self-Healing</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                Topological execution, cycle detection, conditional branching, per-node timeouts,
-                and exponential backoff retries.
+                FlowForge validates field mappings, repairs common configuration mistakes, and
+                retries temporary network hiccups automatically.
               </p>
             </div>
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
               <GitBranch className="mb-3 h-5 w-5 text-violet-400" />
-              <h3 className="text-sm font-medium">Immutable Versioning</h3>
+              <h3 className="text-sm font-medium">Version History &amp; Undo</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                Every workflow edit is tracked in immutable version snapshots with clear audit
-                history.
+                Every workflow update keeps safe history snapshots so you can compare changes or
+                restore an earlier version anytime.
               </p>
             </div>
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
               <KeyRound className="mb-3 h-5 w-5 text-violet-400" />
-              <h3 className="text-sm font-medium">Encrypted Credentials</h3>
+              <h3 className="text-sm font-medium">Private Encrypted Vault</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                Secrets are encrypted at rest with AES-256-GCM, masked in UI responses, and
-                isolated per workspace.
+                Your Google, GitHub, and API tokens are encrypted on the server, masked in the UI,
+                and never shared between users.
               </p>
             </div>
           </div>
@@ -181,7 +183,7 @@ export default function LandingPage() {
 
         {/* Real-world Examples */}
         <section className="border-t border-[var(--border)] py-14">
-          <h2 className="mb-6 text-xl font-semibold tracking-tight">Real-world automation examples</h2>
+          <h2 className="mb-6 text-xl font-semibold tracking-tight">Popular automations</h2>
           <div className="grid gap-4 sm:grid-cols-3">
             {EXAMPLES.map((ex) => (
               <div
@@ -203,21 +205,21 @@ export default function LandingPage() {
             <div className="mb-3 flex items-center gap-2 text-violet-400">
               <ShieldCheck className="h-5 w-5" />
               <h2 className="text-base font-semibold text-[var(--text)]">
-                Privacy-First Architecture
+                Your Accounts Stay Yours
               </h2>
             </div>
             <ul className="space-y-2 text-xs text-[var(--text-muted)]">
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                Workspace-level data isolation with role-based access control (Owner, Admin, Editor, Viewer)
+                Every user works inside their own private workspace with role permissions
               </li>
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                SSRF protection on outbound HTTP requests and secret redaction in logs
+                Tokens and secrets are encrypted with AES-256-GCM and redacted from logs
               </li>
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                Privacy Mode flag to keep sensitive workflows local without external AI calls
+                Optional Privacy Mode keeps sensitive workflows from calling external AI
               </li>
             </ul>
           </div>
@@ -230,16 +232,15 @@ export default function LandingPage() {
               </h2>
             </div>
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              FlowForge AI is licensed under the permissive MIT License. Self-host on your own
-              infrastructure with PostgreSQL and Redis, inspect every line of the execution engine,
-              and build custom nodes without proprietary lock-in.
+              FlowForge AI is open-source under the MIT License. Use the hosted workspace or
+              self-host on your own infrastructure with full transparency.
             </p>
             <div className="mt-4">
               <Link
                 href="/docs"
-                className="text-xs font-medium text-violet-400 hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-400 hover:underline"
               >
-                Read the architecture &amp; documentation →
+                Read the step-by-step user guide <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>
           </div>
@@ -253,7 +254,7 @@ export default function LandingPage() {
           </span>
           <div className="flex items-center gap-4">
             <Link href="/docs" className="hover:text-[var(--text)]">
-              Documentation
+              Help Guide
             </Link>
             <Link href="/privacy" className="hover:text-[var(--text)]">
               Privacy

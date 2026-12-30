@@ -14,6 +14,7 @@ export const AiGenerateRequestSchema = z.object({
   language: AiLanguageSchema.default('auto'),
   model: z.string().trim().min(1).max(100).optional(),
   credentialId: z.string().uuid().optional(),
+  timezone: z.string().trim().min(1).max(64).optional(),
 });
 export type AiGenerateRequest = z.infer<typeof AiGenerateRequestSchema>;
 

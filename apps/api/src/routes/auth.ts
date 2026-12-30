@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
@@ -5,6 +6,7 @@ import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { prisma, WorkspaceRole } from '@flowforge/database';
 import { LoginSchema, RegisterSchema } from '@flowforge/shared';
+import { getAppBaseUrl, type AppEnv } from '../config/env.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
 
@@ -14,9 +16,24 @@ const UpdateProfileSchema = z.object({
   uiPreferences: z.record(z.unknown()).optional(),
 });
 
+const ForgotPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address').max(254).transform((e) => e.toLowerCase()),
+});
+
+const ResetPasswordSchema = z.object({
+  email: z.string().trim().email().max(254).transform((e) => e.toLowerCase()),
+  token: z.string().trim().min(16).max(256),
+  password: RegisterSchema.shape.password,
+});
+
+function hashResetToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+}
+
 export function createAuthRouter(
   authSecret: string,
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+  env?: Pick<AppEnv, 'NODE_ENV' | 'APP_URL' | 'NEXT_PUBLIC_APP_URL' | 'AUTH_URL' | 'CORS_ORIGIN' | 'RESEND_API_KEY' | 'EMAIL_FROM'>,
 ) {
   const router = Router();
   const secretKey = new TextEncoder().encode(authSecret);
@@ -102,9 +119,33 @@ export function createAuthRouter(
   router.post('/login', authLimiter, async (req, res, next) => {
     try {
       const data = LoginSchema.parse(req.body);
-      const user = await prisma.user.findUnique({ where: { email: data.email } });
+      const user = await prisma.user.findUnique({
+        where: { email: data.email },
+        include: {
+          accounts: { select: { provider: true } },
+        },
+      });
 
-      if (!user || !user.passwordHash) {
+      if (!user) {
+        throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+      }
+
+      if (!user.passwordHash) {
+        const providers = user.accounts.map((a) => a.provider);
+        if (providers.includes('google')) {
+          throw new ApiError(
+            401,
+            'OAUTH_ACCOUNT_ONLY',
+            'This account uses Google sign-in. Click Google to sign in, or use Forgot password to set a password.',
+          );
+        }
+        if (providers.includes('github')) {
+          throw new ApiError(
+            401,
+            'OAUTH_ACCOUNT_ONLY',
+            'This account uses GitHub sign-in. Click GitHub to sign in, or use Forgot password to set a password.',
+          );
+        }
         throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
       }
 
@@ -138,6 +179,134 @@ export function createAuthRouter(
         },
         token,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/forgot-password', authLimiter, async (req, res, next) => {
+    try {
+      const data = ForgotPasswordSchema.parse(req.body);
+      const user = await prisma.user.findUnique({
+        where: { email: data.email },
+        select: { id: true, email: true, name: true },
+      });
+
+      const appBaseUrl = env
+        ? getAppBaseUrl(env)
+        : (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || process.env.AUTH_URL || 'http://localhost:3002').replace(/\/+$/, '');
+      const resendKey = env?.RESEND_API_KEY?.trim() || process.env.RESEND_API_KEY?.trim() || '';
+      const fromEmail = env?.EMAIL_FROM?.trim() || process.env.EMAIL_FROM?.trim() || 'FlowForge AI <onboarding@resend.dev>';
+      const isProd = (env?.NODE_ENV ?? process.env.NODE_ENV) === 'production';
+
+      if (!user) {
+        res.json({
+          ok: true,
+          emailConfigured: Boolean(resendKey),
+          message:
+            'If an account exists for that email, a password reset link has been prepared.',
+        });
+        return;
+      }
+
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = hashResetToken(rawToken);
+      const identifier = `password-reset:${user.id}`;
+      const expires = new Date(Date.now() + 30 * 60 * 1000);
+
+      await prisma.verificationToken.deleteMany({ where: { identifier } });
+      await prisma.verificationToken.create({
+        data: { identifier, token: tokenHash, expires },
+      });
+
+      const resetUrl = `${appBaseUrl}/reset-password?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(user.email)}`;
+
+      if (resendKey) {
+        const emailRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: fromEmail,
+            to: [user.email],
+            subject: 'Reset your FlowForge AI password',
+            html: `<p>Hi ${user.name ?? 'there'},</p><p>Click the link below to reset your FlowForge AI password. This link expires in 30 minutes.</p><p><a href="${resetUrl}">${resetUrl}</a></p><p>If you didn't request this, you can safely ignore this email.</p>`,
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!emailRes.ok) {
+          throw new ApiError(502, 'EMAIL_DELIVERY_FAILED', 'Unable to send reset email right now. Please try again later.');
+        }
+      }
+
+      await recordAuditLog({
+        userId: user.id,
+        action: 'auth.forgot_password',
+        resourceType: 'user',
+        resourceId: user.id,
+        details: { deliveredByEmail: Boolean(resendKey) },
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        ok: true,
+        emailConfigured: Boolean(resendKey),
+        message: resendKey
+          ? 'If an account exists for that email, a password reset link has been sent.'
+          : isProd
+            ? 'Email delivery is not configured on this server yet (RESEND_API_KEY missing). Contact your administrator or sign in with Google/GitHub.'
+            : 'Development reset link generated below.',
+        ...(!resendKey && !isProd ? { devResetUrl: resetUrl } : {}),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/reset-password', authLimiter, async (req, res, next) => {
+    try {
+      const data = ResetPasswordSchema.parse(req.body);
+      const user = await prisma.user.findUnique({
+        where: { email: data.email },
+        select: { id: true, email: true },
+      });
+      if (!user) {
+        throw new ApiError(400, 'INVALID_RESET_TOKEN', 'Reset link is invalid or has expired.');
+      }
+
+      const identifier = `password-reset:${user.id}`;
+      const tokenHash = hashResetToken(data.token);
+      const record = await prisma.verificationToken.findFirst({
+        where: {
+          identifier,
+          token: tokenHash,
+          expires: { gt: new Date() },
+        },
+      });
+      if (!record) {
+        throw new ApiError(400, 'INVALID_RESET_TOKEN', 'Reset link is invalid or has expired.');
+      }
+
+      const passwordHash = await bcrypt.hash(data.password, 12);
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: user.id },
+          data: { passwordHash },
+        }),
+        prisma.verificationToken.deleteMany({ where: { identifier } }),
+      ]);
+
+      await recordAuditLog({
+        userId: user.id,
+        action: 'auth.reset_password',
+        resourceType: 'user',
+        resourceId: user.id,
+        ipAddress: req.ip,
+      });
+
+      res.json({ ok: true, message: 'Password updated successfully. You can now sign in.' });
     } catch (err) {
       next(err);
     }

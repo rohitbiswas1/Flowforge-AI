@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2Off,
   Loader2,
@@ -20,7 +22,45 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
+import { ErrorRetryState } from '@/components/ui/error-retry';
 import { Input } from '@/components/ui/input';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
+
+const PROVIDER_TOKEN_HELP: Record<
+  string,
+  { where: string; scopes: string; linkUrl?: string; linkLabel?: string }
+> = {
+  google_sheets: {
+    where: 'Use "Connect Google Account (OAuth 2.0)" above for instant one-click sign-in.',
+    scopes: 'Requests Google Sheets access (spreadsheets) so workflows can read, append, and format sheets.',
+  },
+  gmail: {
+    where: 'Use "Connect Google Account (OAuth 2.0)" above for instant one-click sign-in.',
+    scopes: 'Requests Gmail access (gmail.compose, gmail.readonly, gmail.modify) for drafts, emails, and inbox triggers.',
+  },
+  github: {
+    where: 'Connect via GitHub OAuth or generate a Fine-Grained / Classic Personal Access Token in GitHub Developer Settings.',
+    scopes: 'Required permissions: Issues (Read & Write), Contents (Read), Pull Requests (Read) — or classic "repo" scope.',
+    linkUrl: 'https://github.com/settings/tokens?type=beta',
+    linkLabel: 'Open GitHub Token Settings',
+  },
+  gemini: {
+    where: 'Create a free API key in Google AI Studio.',
+    scopes: 'Standard Gemini API key (starts with AIza...) with Generative Language API enabled.',
+    linkUrl: 'https://aistudio.google.com/apikey',
+    linkLabel: 'Get Gemini API Key at Google AI Studio',
+  },
+  telegram: {
+    where: 'Open @BotFather in Telegram, send /newbot, and copy the HTTP API bot token.',
+    scopes: 'Bot token only (format 123456:ABC-DEF...). Make sure you also send /start to your bot.',
+    linkUrl: 'https://t.me/BotFather',
+    linkLabel: 'Open @BotFather in Telegram',
+  },
+  http_api: {
+    where: 'Copy the Bearer token, API key, or username/password from your target service dashboard.',
+    scopes: 'Grant only the minimum read/write scopes needed for your HTTP Request nodes.',
+  },
+};
 
 interface CredentialItem {
   id: string;
@@ -51,9 +91,17 @@ const HEALTH_BADGE: Record<
 };
 
 export default function CredentialsPage() {
-  const { activeWorkspace, toast } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+    toast,
+  } = useApp();
   const [credentials, setCredentials] = React.useState<CredentialItem[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
 
   const [addOpen, setAddOpen] = React.useState(false);
@@ -64,6 +112,7 @@ export default function CredentialsPage() {
   const [httpUsername, setHttpUsername] = React.useState('');
   const [httpPassword, setHttpPassword] = React.useState('');
   const [secret, setSecret] = React.useState('');
+  const [showSecret, setShowSecret] = React.useState(false);
 
   const [editTarget, setEditTarget] = React.useState<CredentialItem | null>(null);
   const [editName, setEditName] = React.useState('');
@@ -77,21 +126,37 @@ export default function CredentialsPage() {
 
   const selectedDef = React.useMemo(() => getIntegrationDefinition(provider), [provider]);
 
+  React.useEffect(() => {
+    document.title = 'Credentials — FlowForge AI';
+  }, []);
+
   const loadCredentials = React.useCallback(async () => {
-    if (!activeWorkspace) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/credentials`, {
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const body = (await res.json()) as { credentials: CredentialItem[] };
-        setCredentials(body.credentials);
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
       }
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchWithTimeout(
+        `/api/backend/workspaces/${activeWorkspace.id}/credentials`,
+        { cache: 'no-store' },
+        12000,
+      );
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load credentials.'));
+        return;
+      }
+      const body = (await res.json()) as { credentials: CredentialItem[] };
+      setCredentials(body.credentials);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load credentials.');
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized]);
 
   React.useEffect(() => {
     void loadCredentials();
@@ -274,6 +339,19 @@ export default function CredentialsPage() {
 
       {loading ? (
         <Skeleton className="h-40 w-full" />
+      ) : workspaceError || error ? (
+        <ErrorRetryState
+          title="Could not load credentials"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadCredentials();
+            }
+          }}
+        />
       ) : credentials.length === 0 ? (
         <EmptyState
           icon={<KeyRound className="h-4 w-4" />}
@@ -446,6 +524,27 @@ export default function CredentialsPage() {
             </div>
           )}
 
+          {PROVIDER_TOKEN_HELP[provider] && (
+            <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs">
+              <p className="font-medium text-[var(--text)]">How to get your token &amp; scopes</p>
+              <p className="text-[11px] text-[var(--text-muted)]">{PROVIDER_TOKEN_HELP[provider].where}</p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                <strong>Required scopes:</strong> {PROVIDER_TOKEN_HELP[provider].scopes}
+              </p>
+              {PROVIDER_TOKEN_HELP[provider].linkUrl && (
+                <a
+                  href={PROVIDER_TOKEN_HELP[provider].linkUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:underline"
+                >
+                  {PROVIDER_TOKEN_HELP[provider].linkLabel}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+          )}
+
           <Input
             label="Credential Name"
             placeholder={`e.g. Production ${selectedDef?.name ?? provider}`}
@@ -481,6 +580,7 @@ export default function CredentialsPage() {
                   <Input
                     label="Password"
                     type="password"
+                    autoComplete="new-password"
                     value={httpPassword}
                     onChange={(e) => setHttpPassword(e.target.value)}
                     required
@@ -496,31 +596,66 @@ export default function CredentialsPage() {
                       placeholder="X-API-Key"
                     />
                   )}
-                  <Input
-                    label={httpAuthType === 'api_key' ? 'API Key' : 'Bearer Token'}
-                    type="password"
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    required
-                  />
+                  <div className="space-y-1.5">
+                    <label htmlFor="cred-http-secret" className="block text-xs font-medium text-[var(--text-muted)]">
+                      {httpAuthType === 'api_key' ? 'API Key' : 'Bearer Token'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="cred-http-secret"
+                        type={showSecret ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="Paste token..."
+                        value={secret}
+                        onChange={(e) => setSecret(e.target.value)}
+                        required
+                        className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSecret((p) => !p)}
+                        aria-label={showSecret ? 'Hide token' : 'Show token'}
+                        className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
+                      >
+                        {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
                 </>
               )}
             </div>
           ) : (
-            <Input
-              label={
-                provider === 'telegram'
+            <div className="space-y-1.5">
+              <label htmlFor="cred-secret-input" className="block text-xs font-medium text-[var(--text-muted)]">
+                {provider === 'telegram'
                   ? 'Bot Token (from @BotFather)'
                   : provider === 'github'
-                    ? 'Fine-Grained Personal Access Token'
-                    : 'Secret / Token'
-              }
-              type="password"
-              placeholder="Paste token..."
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              required
-            />
+                    ? 'Personal Access Token'
+                    : provider === 'gemini'
+                      ? 'Gemini API Key'
+                      : 'Secret / Token'}
+              </label>
+              <div className="relative">
+                <input
+                  id="cred-secret-input"
+                  type={showSecret ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  placeholder="Paste masked token or API key..."
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  required
+                  className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((p) => !p)}
+                  aria-label={showSecret ? 'Hide token' : 'Show token'}
+                  className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
           )}
 
           <div className="flex justify-end gap-2">

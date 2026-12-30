@@ -54,6 +54,12 @@ export default function ExecutionDetailPage() {
   const [loading, setLoading] = React.useState(true);
   const [doctorOpen, setDoctorOpen] = React.useState(false);
   const [doctorLoading, setDoctorLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    document.title = execution?.workflow?.name
+      ? `${execution.workflow.name} Execution — FlowForge AI`
+      : 'Execution Details — FlowForge AI';
+  }, [execution?.workflow?.name]);
   const [doctorReport, setDoctorReport] = React.useState<WorkflowDiagnosticReport | null>(null);
   const [explainer, setExplainer] = React.useState<ExplainerReport | null>(null);
   const [explainerLang, setExplainerLang] = React.useState<'en' | 'hi' | 'bn'>('en');

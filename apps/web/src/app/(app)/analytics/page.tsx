@@ -5,6 +5,8 @@ import { Activity, AlertTriangle, BarChart3, Clock, Cpu, Database } from 'lucide
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+import { ErrorRetryState } from '@/components/ui/error-retry';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface AnalyticsData {
   generatedAt: string;
@@ -66,20 +68,52 @@ interface AnalyticsData {
 }
 
 export default function AnalyticsPage() {
-  const { activeWorkspace } = useApp();
+  const {
+    activeWorkspace,
+    loadingWorkspaces,
+    workspacesInitialized,
+    workspaceError,
+    refreshWorkspaces,
+  } = useApp();
   const [data, setData] = React.useState<AnalyticsData | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (!activeWorkspace) return;
+    document.title = 'Analytics — FlowForge AI';
+  }, []);
+
+  const loadAnalytics = React.useCallback(async () => {
+    if (!activeWorkspace) {
+      if (workspacesInitialized && !loadingWorkspaces) {
+        setLoading(false);
+      }
+      return;
+    }
     setLoading(true);
-    fetch(`/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics`, {
-      cache: 'no-store',
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { analytics?: AnalyticsData } | null) => setData(d?.analytics ?? null))
-      .finally(() => setLoading(false));
-  }, [activeWorkspace]);
+    setError(null);
+    try {
+      const res = await fetchWithTimeout(
+        `/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics`,
+        { cache: 'no-store' },
+        12000,
+      );
+      if (!res.ok) {
+        setError(await readApiError(res, 'Could not load analytics.'));
+        return;
+      }
+      const d = (await res.json()) as { analytics?: AnalyticsData };
+      setData(d?.analytics ?? null);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load analytics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized]);
+
+  React.useEffect(() => {
+    void loadAnalytics();
+  }, [loadAnalytics]);
 
   const maxTrendTotal = Math.max(1, ...(data?.trends.map((t) => t.total) ?? [1]));
 
@@ -151,7 +185,20 @@ export default function AnalyticsPage() {
         })}
       </div>
 
-      {!loading && (data?.totals.totalExecutions ?? 0) === 0 ? (
+      {!loading && (workspaceError || error) ? (
+        <ErrorRetryState
+          title="Could not load analytics"
+          message={workspaceError ?? error ?? 'Request failed.'}
+          retrying={loadingWorkspaces || loading}
+          onRetry={() => {
+            if (workspaceError) {
+              void refreshWorkspaces();
+            } else {
+              void loadAnalytics();
+            }
+          }}
+        />
+      ) : !loading && (data?.totals.totalExecutions ?? 0) === 0 ? (
         <EmptyState
           icon={<BarChart3 className="h-4 w-4" />}
           title="No live execution telemetry yet"

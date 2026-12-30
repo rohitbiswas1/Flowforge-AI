@@ -385,6 +385,10 @@ export default function GuidePage() {
   const [lang, setLang] = React.useState<GuideLang>('en');
   const t = COPY[lang];
 
+  React.useEffect(() => {
+    document.title = 'How to Use — FlowForge AI';
+  }, []);
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-12">
       {/* Header + Language Toggle */}

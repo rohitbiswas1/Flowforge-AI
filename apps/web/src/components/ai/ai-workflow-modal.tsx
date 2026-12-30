@@ -14,6 +14,7 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { fetchWithTimeout } from '@/lib/fetch-with-timeout';
 
 interface AiStatusResponse {
   configured: boolean;
@@ -96,25 +97,27 @@ export function AiWorkflowModal({
 }) {
   const { activeWorkspace, toast } = useApp();
   const [prompt, setPrompt] = React.useState('');
-  const [model, setModel] = React.useState('gemini-flash-lite-latest');
+  const [model, setModel] = React.useState('gemini-3.5-flash-lite');
   const [credentialId, setCredentialId] = React.useState('');
   const [statusInfo, setStatusInfo] = React.useState<AiStatusResponse | null>(null);
   const [generating, setGenerating] = React.useState(false);
+  const [statusStage, setStatusStage] = React.useState('');
   const [applying, setApplying] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [proposal, setProposal] = React.useState<AiProposal | null>(null);
+  const inFlightRef = React.useRef(false);
 
   const detectedLang = React.useMemo(() => detectPromptLanguage(prompt), [prompt]);
 
   React.useEffect(() => {
     if (!open || !activeWorkspace) return;
     setError(null);
-    fetch(`/api/backend/workspaces/${activeWorkspace.id}/ai/status`, { cache: 'no-store' })
+    fetchWithTimeout(`/api/backend/workspaces/${activeWorkspace.id}/ai/status`, { cache: 'no-store' }, 8000)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: AiStatusResponse | null) => {
         if (d) {
           setStatusInfo(d);
-          setModel(d.defaultModel || 'gemini-flash-lite-latest');
+          setModel(d.defaultModel || 'gemini-3.5-flash-lite');
         }
       })
       .catch(() => {});
@@ -122,8 +125,11 @@ export function AiWorkflowModal({
 
   async function handleGenerate(e?: React.FormEvent) {
     e?.preventDefault();
+    if (inFlightRef.current || generating || applying) return;
     if (!activeWorkspace || prompt.trim().length < 3) return;
+    inFlightRef.current = true;
     setGenerating(true);
+    setStatusStage('Generating workflow…');
     setError(null);
 
     try {
@@ -131,6 +137,11 @@ export function AiWorkflowModal({
         mode === 'edit'
           ? `/api/backend/workspaces/${activeWorkspace.id}/ai/edit`
           : `/api/backend/workspaces/${activeWorkspace.id}/ai/generate`;
+
+      const timezone =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+          : 'UTC';
 
       const payload =
         mode === 'edit'
@@ -143,30 +154,49 @@ export function AiWorkflowModal({
           : {
               prompt: prompt.trim(),
               model,
+              timezone,
               ...(credentialId ? { credentialId } : {}),
             };
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        55000,
+      );
 
-      const body = (await res.json()) as {
+      const body = (await res.json().catch(() => ({}))) as {
         proposal?: AiProposal;
         error?: { message?: string };
       };
 
       if (!res.ok || !body.proposal) {
-        setError(body.error?.message ?? 'AI generation failed.');
+        setError(body.error?.message ?? 'AI generation failed. Please check your prompt and retry.');
+        return;
+      }
+
+      if (mode === 'generate') {
+        setStatusStage('Saving draft & opening editor…');
+        await onApply(body.proposal, prompt.trim());
+        setProposal(null);
+        setPrompt('');
+        onClose();
         return;
       }
 
       setProposal(body.proposal);
-    } catch {
-      setError('Unable to reach AI generation service.');
+    } catch (err) {
+      setError(
+        (err as Error)?.message ||
+          'Unable to reach the AI generation service. Please try again.',
+      );
     } finally {
+      inFlightRef.current = false;
       setGenerating(false);
+      setStatusStage('');
     }
   }
 
@@ -287,34 +317,51 @@ export function AiWorkflowModal({
           </div>
 
           {error && (
-            <div className="space-y-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
+            <div className="space-y-2 rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-400">
               <p>{error}</p>
-              {error.toLowerCase().includes('daily free ai limit') && (
-                <div className="flex flex-wrap gap-3 text-[11px]">
-                  <a
-                    href="https://aistudio.google.com/apikey"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-violet-300 underline"
-                  >
-                    Get free Gemini key at Google AI Studio →
-                  </a>
-                  <a href="/credentials?provider=gemini" className="font-medium text-violet-300 underline">
-                    Add key in Credentials →
-                  </a>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => void handleGenerate()}
+                  className="inline-flex items-center gap-1 rounded border border-rose-400/40 bg-rose-500/10 px-2 py-1 font-medium text-rose-200 hover:bg-rose-500/20"
+                >
+                  <RefreshCw className="h-3 w-3" /> Retry
+                </button>
+                {error.toLowerCase().includes('daily free ai limit') && (
+                  <>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-violet-300 underline"
+                    >
+                      Get free Gemini key at Google AI Studio →
+                    </a>
+                    <a href="/credentials?provider=gemini" className="font-medium text-violet-300 underline">
+                      Add key in Credentials →
+                    </a>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {generating && (
+            <div className="flex items-center gap-2 rounded-md border border-violet-500/30 bg-violet-500/10 px-3 py-2 text-xs text-violet-200">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <span>{statusStage || 'Generating workflow…'}</span>
             </div>
           )}
 
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={onClose}>
+            <Button variant="ghost" size="sm" disabled={generating || applying} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={generating || prompt.trim().length < 3}>
+            <Button type="submit" size="sm" disabled={generating || applying || prompt.trim().length < 3}>
               {generating ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating...
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> {statusStage || 'Generating workflow…'}
                 </>
               ) : proposal ? (
                 <>

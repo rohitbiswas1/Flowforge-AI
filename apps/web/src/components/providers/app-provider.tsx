@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useSession } from 'next-auth/react';
+import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 export interface WorkspaceSummary {
   id: string;
@@ -27,6 +28,8 @@ interface AppContextValue {
   setActiveWorkspaceId: (id: string) => void;
   refreshWorkspaces: () => Promise<void>;
   loadingWorkspaces: boolean;
+  workspacesInitialized: boolean;
+  workspaceError: string | null;
   toast: (title: string, tone?: ToastItem['tone']) => void;
 }
 
@@ -39,6 +42,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceIdState] = React.useState<string | null>(null);
   const [loadingWorkspaces, setLoadingWorkspaces] = React.useState(false);
+  const [workspacesInitialized, setWorkspacesInitialized] = React.useState(false);
+  const [workspaceError, setWorkspaceError] = React.useState<string | null>(null);
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
 
   React.useEffect(() => {
@@ -89,9 +94,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshWorkspaces = React.useCallback(async () => {
     if (status !== 'authenticated') return;
     setLoadingWorkspaces(true);
+    setWorkspaceError(null);
     try {
-      const res = await fetch('/api/backend/workspaces', { cache: 'no-store' });
-      if (!res.ok) return;
+      const res = await fetchWithTimeout('/api/backend/workspaces', { cache: 'no-store' }, 12000);
+      if (!res.ok) {
+        const msg = await readApiError(res, 'Could not load your workspace. Please retry.');
+        setWorkspaceError(msg);
+        return;
+      }
       const data = (await res.json()) as { workspaces: WorkspaceSummary[] };
       setWorkspaces(data.workspaces);
 
@@ -104,8 +114,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveWorkspaceIdState(fallback.id);
         localStorage.setItem('flowforge-workspace-id', fallback.id);
       }
+    } catch (err) {
+      setWorkspaceError(
+        (err as Error)?.message || 'Unable to load workspace. Check your connection and retry.',
+      );
     } finally {
       setLoadingWorkspaces(false);
+      setWorkspacesInitialized(true);
     }
   }, [status]);
 
@@ -115,6 +130,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (status === 'unauthenticated') {
       setWorkspaces([]);
       setActiveWorkspaceIdState(null);
+      setWorkspaceError(null);
+      setWorkspacesInitialized(false);
     }
   }, [status, refreshWorkspaces]);
 
@@ -135,6 +152,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveWorkspaceId,
         refreshWorkspaces,
         loadingWorkspaces,
+        workspacesInitialized,
+        workspaceError,
         toast,
       }}
     >

@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { SignJWT } from 'jose';
 import { prisma } from '@flowforge/database';
-import { validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
+import { getNodeDefinition, validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { generateWorkflowWithAi, type GeminiCaller } from './ai/workflow-generator.js';
@@ -12,6 +12,7 @@ import {
   listAvailableGeminiModels,
 } from './ai/gemini-client.js';
 import { selfHealWorkflow } from './services/self-healer.js';
+import { diagnoseWorkflow } from './services/workflow-doctor.js';
 import { executeGithubNode } from './integrations/providers/github.js';
 import { executeGmailNode } from './integrations/providers/gmail.js';
 import { executeGoogleSheetsNode } from './integrations/providers/google-sheets.js';
@@ -487,5 +488,143 @@ describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () =
       '2026-12-29T12:00:00Z',
       'https://github.com/octocat/sample-repo/issues/12',
     ]);
+  });
+
+  it('returns OAuth-only sign-in guidance, supports forgot/reset password, and sets user timezone + Doctor validation parity', async () => {
+    const email = `oauth-only-${Date.now()}@flowforge.local`;
+    const oauthUser = await prisma.user.create({
+      data: {
+        email,
+        name: 'OAuth Only User',
+        passwordHash: null,
+        accounts: {
+          create: {
+            type: 'oauth',
+            provider: 'google',
+            providerAccountId: `google-${Date.now()}`,
+          },
+        },
+      },
+    });
+
+    try {
+      const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'SomePassword123!' }),
+      });
+      expect(loginRes.status).toBe(401);
+      const loginBody = (await loginRes.json()) as { error?: { code?: string; message?: string } };
+      expect(loginBody.error?.code).toBe('OAUTH_ACCOUNT_ONLY');
+      expect(loginBody.error?.message).toContain('Google sign-in');
+
+      // Forgot password -> devResetUrl -> Reset password -> login succeeds
+      const forgotRes = await fetch(`${baseUrl}/api/v1/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      expect(forgotRes.status).toBe(200);
+      const forgotBody = (await forgotRes.json()) as { devResetUrl?: string };
+      expect(forgotBody.devResetUrl).toBeTruthy();
+
+      const resetUrl = new URL(forgotBody.devResetUrl!);
+      const token = resetUrl.searchParams.get('token')!;
+      const resetRes = await fetch(`${baseUrl}/api/v1/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, token, password: 'NewStrongPass123!' }),
+      });
+      expect(resetRes.status).toBe(200);
+
+      const newLoginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'NewStrongPass123!' }),
+      });
+      expect(newLoginRes.status).toBe(200);
+    } finally {
+      await prisma.user.delete({ where: { id: oauthUser.id } }).catch(() => {});
+    }
+
+    // Doctor must include all validation issues (warnings + errors) so Doctor count matches Validation
+    const graphWithWarnings = {
+      name: 'Doctor Parity Check',
+      privacyMode: false,
+      nodes: [
+        {
+          id: 'n1',
+          type: 'http_request',
+          category: 'action' as const,
+          label: 'Fetch API',
+          position: { x: 0, y: 0 },
+          config: { method: 'GET', url: 'https://jsonplaceholder.typicode.com/todos' },
+        },
+        {
+          id: 'n2',
+          type: 'google_sheets_append_rows',
+          category: 'output' as const,
+          label: 'Append Sheet',
+          position: { x: 300, y: 0 },
+          config: { spreadsheetIdOrUrl: '', range: 'Sheet1!A:B', valuesJson: '{{input}}' },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' }],
+    };
+    const val = validateWorkflowGraph(graphWithWarnings.nodes, graphWithWarnings.edges);
+    const diag = diagnoseWorkflow({ graph: graphWithWarnings });
+    expect(val.issues.length).toBeGreaterThanOrEqual(3);
+    expect(diag.findings.length).toBeGreaterThanOrEqual(val.issues.length);
+
+    // Default Gemini model stays gemini-3.5-flash-lite and schedule_trigger uses user's timezone
+    expect((getNodeDefinition('ai_text_processor')?.defaultConfig as { model?: string })?.model).toBe(
+      'gemini-3.5-flash-lite',
+    );
+    const tzCaller: GeminiCaller = async () => ({
+      text: JSON.stringify({
+        name: 'Morning Run',
+        description: 'Run every morning',
+        detectedLanguage: 'en',
+        explanation: 'Runs every morning.',
+        nodes: [
+          {
+            id: 'n1',
+            type: 'schedule_trigger',
+            label: 'Every Morning',
+            config: { cron: '0 8 * * *', timezone: 'UTC' },
+            explanation: 'Schedule',
+          },
+          {
+            id: 'n2',
+            type: 'console_output',
+            label: 'Log',
+            config: { messageTemplate: 'Hello', level: 'info' },
+            explanation: 'Log',
+          },
+        ],
+        edges: [{ id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'out', targetHandle: 'in' }],
+        requiredCredentials: [],
+        missingParameters: [],
+        clarificationQuestions: [],
+        warnings: [],
+        assumptions: [],
+        unsupportedRequests: [],
+        changeSummary: [],
+      }),
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 50,
+      usage: null,
+    });
+    const tzProposal = await generateWorkflowWithAi(
+      {
+        prompt: 'Every morning at 8am, log a greeting',
+        apiKey: 'test-key',
+        workspaceDefaults: { userTimezone: 'Asia/Kolkata' },
+      },
+      tzCaller,
+    );
+    expect((tzProposal.graph.nodes[0]?.config as { timezone?: string })?.timezone).toBe(
+      'Asia/Kolkata',
+    );
   });
 });

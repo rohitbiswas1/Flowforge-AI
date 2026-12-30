@@ -49,6 +49,7 @@ export function NodeInspector({
   onChangeLabel,
   onChangeConfig,
   onChangeCredential,
+  onRequestConnectCredential,
   onDuplicate,
   onDelete,
 }: {
@@ -59,11 +60,19 @@ export function NodeInspector({
   onChangeLabel: (nodeId: string, label: string) => void;
   onChangeConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
   onChangeCredential: (nodeId: string, credentialId: string | undefined) => void;
+  onRequestConnectCredential?: (nodeId: string, provider: string) => void;
   onDuplicate: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
 }) {
   const [targetFieldName, setTargetFieldName] = React.useState<string>('');
   const [mappingWarning, setMappingWarning] = React.useState<string | null>(null);
+  const browserTimezone = React.useMemo(
+    () =>
+      typeof Intl !== 'undefined'
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+        : 'UTC',
+    [],
+  );
 
   React.useEffect(() => {
     setTargetFieldName('');
@@ -195,8 +204,22 @@ export function NodeInspector({
 
         {/* Schedule Preview */}
         {node.data.nodeType === 'schedule_trigger' && (
-          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
-            Schedule Preview: {describeCron(String(node.data.config.cron ?? '0 8 * * *'))}
+          <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+            <p>
+              Schedule Preview: {describeCron(String(node.data.config.cron ?? '0 8 * * *'))} (
+              {String(node.data.config.timezone ?? 'UTC')})
+            </p>
+            {String(node.data.config.timezone ?? 'UTC') === 'UTC' &&
+              browserTimezone !== 'UTC' &&
+              !readOnly && (
+                <button
+                  type="button"
+                  onClick={() => updateField('timezone', browserTimezone)}
+                  className="text-[11px] font-medium text-violet-400 hover:underline"
+                >
+                  Use my timezone ({browserTimezone})
+                </button>
+              )}
           </div>
         )}
 
@@ -260,12 +283,28 @@ export function NodeInspector({
         {/* Credential Reference */}
         {def?.credentialProvider && (
           <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
-            <label
-              htmlFor="inspector-credential"
-              className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]"
-            >
-              <KeyRound className="h-3.5 w-3.5" /> Credential Reference
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="inspector-credential"
+                className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]"
+              >
+                <KeyRound className="h-3.5 w-3.5" /> Credential Reference
+              </label>
+              {!readOnly &&
+                onRequestConnectCredential &&
+                (!matchingCredentials.some(
+                  (c) => !c.healthStatus || c.healthStatus === 'HEALTHY',
+                ) ||
+                  matchingCredentials.length === 0) && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestConnectCredential(node.id, def.credentialProvider!)}
+                    className="rounded border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/20"
+                  >
+                    Connect
+                  </button>
+                )}
+            </div>
             <select
               id="inspector-credential"
               disabled={readOnly}
@@ -282,6 +321,12 @@ export function NodeInspector({
                 </option>
               ))}
             </select>
+            {matchingCredentials.length === 0 && node.data.nodeType !== 'ai_text_processor' && (
+              <p className="text-[11px] text-amber-400">
+                No {def.credentialProvider.replace('_', ' ')} account connected yet. Click Connect
+                above.
+              </p>
+            )}
             <p className="text-[11px] text-[var(--text-muted)]">
               Only the credential ID is referenced; secrets stay encrypted on the server.
             </p>
