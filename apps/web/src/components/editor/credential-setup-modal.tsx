@@ -52,10 +52,10 @@ const PROVIDER_META: Record<
   },
   github: {
     label: 'GitHub',
-    supportsOAuth: true,
+    supportsOAuth: false,
     supportsApiKey: true,
     keyUrl: 'https://github.com/settings/tokens?type=beta',
-    keyLinkLabel: 'Create GitHub Personal Access Token',
+    keyLinkLabel: 'Create GitHub Personal Access Token (Issues, Contents, PRs read)',
     keyPlaceholder: 'github_pat_...',
   },
   gemini: {
@@ -86,6 +86,7 @@ export function CredentialSetupModal({
   open,
   onClose,
   workspaceId,
+  mode = 'run',
   needs,
   blockers = [],
   onBeforeOAuthRedirect,
@@ -97,6 +98,7 @@ export function CredentialSetupModal({
   open: boolean;
   onClose: () => void;
   workspaceId: string;
+  mode?: 'run' | 'activate';
   needs: RequiredCredentialNeed[];
   blockers?: WorkflowSetupBlocker[];
   onBeforeOAuthRedirect: () => Promise<void>;
@@ -185,17 +187,18 @@ export function CredentialSetupModal({
     }
   }
 
+  const actionVerb = mode === 'activate' ? 'Activating' : 'Running';
   const title =
     needs.length > 0 && blockers.length > 0
-      ? 'Complete Workflow Setup Before Running'
+      ? `Complete Workflow Setup Before ${actionVerb}`
       : blockers.length > 0
-        ? 'Fix Missing Configuration Before Running'
+        ? `Fix Missing Configuration Before ${actionVerb}`
         : 'Connect Required Accounts';
 
   const description =
     blockers.length > 0
-      ? 'Resolve every missing connection and required step parameter below before running.'
-      : 'Connect or reconnect your own workspace credentials below to run this workflow.';
+      ? `Resolve every missing connection and required step parameter below before ${mode === 'activate' ? 'activating' : 'running'}.`
+      : `Connect or reconnect your own workspace credentials below to ${mode === 'activate' ? 'activate' : 'run'} this workflow.`;
 
   return (
     <Dialog open={open} onClose={onClose} title={title} description={description}>

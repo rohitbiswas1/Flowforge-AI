@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NodeCategory } from './schemas.js';
+import { normalizeTimezone } from './timezone.js';
 import { INTEGRATION_NODE_DEFINITIONS } from './integrations/nodes.js';
 
 export type PortDataType = 'any' | 'json' | 'boolean' | 'text' | 'array';
@@ -44,7 +45,23 @@ export interface NodeDefinition<TConfig extends z.ZodTypeAny = z.ZodTypeAny> {
 // --- Node Config Schemas ---
 
 export const ManualTriggerConfigSchema = z.object({
-  sampleInputJson: z.string().max(10000).default('{}'),
+  sampleInputJson: z
+    .string()
+    .max(10000)
+    .default('{}')
+    .refine(
+      (val) => {
+        const trimmed = val.trim();
+        if (!trimmed) return true;
+        try {
+          JSON.parse(trimmed);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Sample Input JSON must be valid JSON (e.g., {"key": "value"} or {})' },
+    ),
 });
 
 export const ScheduleTriggerConfigSchema = z.object({
@@ -54,7 +71,13 @@ export const ScheduleTriggerConfigSchema = z.object({
     .min(5, 'Cron expression is required')
     .max(64)
     .default('0 8 * * *'),
-  timezone: z.string().trim().min(1).max(64).default('UTC'),
+  timezone: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .default('UTC')
+    .transform((tz) => normalizeTimezone(tz, 'UTC')),
 });
 
 export const WebhookTriggerConfigSchema = z.object({
@@ -71,7 +94,22 @@ export const WebhookTriggerConfigSchema = z.object({
 
 export const HttpRequestConfigSchema = z.object({
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
-  url: z.string().trim().url('A valid http/https URL is required').default('https://api.example.com/data'),
+  url: z
+    .string()
+    .trim()
+    .default('https://api.example.com/data')
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'A valid http/https URL is required' },
+    ),
   authType: z.enum(['none', 'credential', 'api_key', 'bearer_token', 'basic_auth']).default('none'),
   apiKeyHeader: z.string().trim().max(80).default('X-API-Key'),
   queryParamsJson: z.string().max(4000).default('{}'),

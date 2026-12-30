@@ -150,6 +150,24 @@ export async function consumeDefaultAiQuota(params: {
   return { used: updatedCount, limit, usageDate };
 }
 
+export async function refundDefaultAiQuota(params: {
+  userId: string;
+  kind: 'generation' | 'node_run';
+}): Promise<void> {
+  const usageDate = getTodayUtcDateKey();
+  if (params.kind === 'generation') {
+    await prisma.dailyAiUsage.updateMany({
+      where: { userId: params.userId, usageDate, generationCount: { gt: 0 } },
+      data: { generationCount: { decrement: 1 } },
+    });
+  } else {
+    await prisma.dailyAiUsage.updateMany({
+      where: { userId: params.userId, usageDate, nodeRunCount: { gt: 0 } },
+      data: { nodeRunCount: { decrement: 1 } },
+    });
+  }
+}
+
 export async function getDailyAiUsage(userId: string): Promise<{
   usageDate: string;
   generationUsed: number;

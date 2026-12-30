@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useSession } from 'next-auth/react';
+import { normalizeTimezone } from '@flowforge/shared';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 export type GuideLanguage = 'en' | 'hi' | 'bn';
@@ -29,6 +30,8 @@ interface AppContextValue {
   setGuideLang: (lang: GuideLanguage) => void;
   breadcrumbLabels: Record<string, string>;
   setBreadcrumbLabel: (segment: string, label: string | null) => void;
+  userTimezone: string;
+  setUserTimezone: (tz: string) => void;
   workspaces: WorkspaceSummary[];
   activeWorkspace: WorkspaceSummary | null;
   setActiveWorkspaceId: (id: string) => void;
@@ -47,6 +50,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [guideLang, setGuideLangState] = React.useState<GuideLanguage>('en');
   const [breadcrumbLabels, setBreadcrumbLabels] = React.useState<Record<string, string>>({});
+  const [userTimezone, setUserTimezoneState] = React.useState<string>('UTC');
   const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceIdState] = React.useState<string | null>(null);
   const [loadingWorkspaces, setLoadingWorkspaces] = React.useState(false);
@@ -72,6 +76,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (savedLang === 'en' || savedLang === 'hi' || savedLang === 'bn') {
       setGuideLangState(savedLang);
     }
+
+    const browserTz = normalizeTimezone(
+      Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      'UTC',
+    );
+    setUserTimezoneState(browserTz);
+  }, []);
+
+  const setUserTimezone = React.useCallback((tz: string) => {
+    setUserTimezoneState(normalizeTimezone(tz, 'UTC'));
   }, []);
 
   const setGuideLang = React.useCallback((lang: GuideLanguage) => {
@@ -158,6 +172,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (status === 'authenticated') {
       void refreshWorkspaces();
+      fetch('/api/backend/auth/me', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { user?: { timezone?: string } } | null) => {
+          if (d?.user?.timezone && d.user.timezone !== 'UTC') {
+            setUserTimezoneState(normalizeTimezone(d.user.timezone, 'UTC'));
+          }
+        })
+        .catch(() => {});
     } else if (status === 'unauthenticated') {
       setWorkspaces([]);
       setActiveWorkspaceIdState(null);
@@ -182,6 +204,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setGuideLang,
         breadcrumbLabels,
         setBreadcrumbLabel,
+        userTimezone,
+        setUserTimezone,
         workspaces,
         activeWorkspace,
         setActiveWorkspaceId,

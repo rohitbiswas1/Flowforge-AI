@@ -97,7 +97,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const {
     theme,
     toggleTheme,
@@ -110,6 +110,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setActiveWorkspaceId,
     refreshWorkspaces,
     loadingWorkspaces,
+    workspacesInitialized,
     workspaceError,
     toast,
   } = useApp();
@@ -342,7 +343,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <span className="truncate font-medium">
                 {activeWorkspace?.name ??
-                  (loadingWorkspaces
+                  (sessionStatus === 'loading' || loadingWorkspaces || !workspacesInitialized
                     ? 'Loading workspace…'
                     : workspaceError
                       ? 'Workspace error'
@@ -428,15 +429,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span>{theme === 'dark' ? labels.lightTheme : labels.darkTheme}</span>
             )}
           </button>
-
-          <Link
-            href="/guide"
-            onClick={() => setMobileOpen(false)}
-            className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
-          >
-            <HelpCircle className="h-4 w-4 shrink-0" />
-            {(!sidebarCollapsed || mobileOpen) && <span>{labels.helpSupport}</span>}
-          </Link>
 
           {(!sidebarCollapsed || mobileOpen) && session?.user && (
             <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-2">
@@ -573,17 +565,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Button size="sm" onClick={() => setCreateWfOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Create workflow</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Log out"
-              title="Log out"
-              onClick={() => signOut({ callbackUrl: '/login' })}
-              className="text-rose-400 hover:bg-rose-500/10 hover:text-rose-300"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Log out</span>
             </Button>
           </div>
         </header>

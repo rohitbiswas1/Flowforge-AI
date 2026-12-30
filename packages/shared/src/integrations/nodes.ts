@@ -11,13 +11,13 @@ export const GithubListRepositoriesConfigSchema = z.object({
 });
 
 export const GithubGetRepositoryConfigSchema = z.object({
-  owner: z.string().trim().min(1, 'Owner is required').max(120).default('octocat'),
-  repo: z.string().trim().min(1, 'Repository is required').max(120).default('Hello-World'),
+  owner: z.string().trim().max(120).default('octocat'),
+  repo: z.string().trim().max(120).default('Hello-World'),
 });
 
 export const GithubListIssuesConfigSchema = z.object({
-  owner: z.string().trim().min(1, 'Owner is required').max(120).default('octocat'),
-  repo: z.string().trim().min(1, 'Repository is required').max(120).default('Hello-World'),
+  owner: z.string().trim().max(120).default('octocat'),
+  repo: z.string().trim().max(120).default('Hello-World'),
   state: z.enum(['open', 'closed', 'all']).default('open'),
   labels: z.string().trim().max(300).default(''),
   perPage: z.coerce.number().int().min(1).max(100).default(30),
@@ -33,22 +33,22 @@ export const GithubCreateIssueConfigSchema = z.object({
 });
 
 export const GithubListPullRequestsConfigSchema = z.object({
-  owner: z.string().trim().min(1, 'Owner is required').max(120).default('octocat'),
-  repo: z.string().trim().min(1, 'Repository is required').max(120).default('Hello-World'),
+  owner: z.string().trim().max(120).default('octocat'),
+  repo: z.string().trim().max(120).default('Hello-World'),
   state: z.enum(['open', 'closed', 'all']).default('open'),
   perPage: z.coerce.number().int().min(1).max(100).default(30),
   page: z.coerce.number().int().min(1).max(50).default(1),
 });
 
 export const GithubGetPullRequestConfigSchema = z.object({
-  owner: z.string().trim().min(1, 'Owner is required').max(120).default('octocat'),
-  repo: z.string().trim().min(1, 'Repository is required').max(120).default('Hello-World'),
+  owner: z.string().trim().max(120).default('octocat'),
+  repo: z.string().trim().max(120).default('Hello-World'),
   pullNumber: z.coerce.number().int().min(1).default(1),
 });
 
 export const GithubListCommitsConfigSchema = z.object({
-  owner: z.string().trim().min(1, 'Owner is required').max(120).default('octocat'),
-  repo: z.string().trim().min(1, 'Repository is required').max(120).default('Hello-World'),
+  owner: z.string().trim().max(120).default('octocat'),
+  repo: z.string().trim().max(120).default('Hello-World'),
   sha: z.string().trim().max(120).default(''),
   perPage: z.coerce.number().int().min(1).max(100).default(20),
   page: z.coerce.number().int().min(1).max(50).default(1),

@@ -56,20 +56,38 @@ function safeEvidence(raw: unknown): string {
   return str.length > 400 ? `${str.slice(0, 397)}...` : str;
 }
 
+function canonicalFindingKey(code: string, nodeKey: string, rootCause: string): string {
+  if (
+    code === 'RECORD_COUNT_ASSERTION_MISMATCH' ||
+    code === 'RECORD_COUNT_MIN_VIOLATION' ||
+    code === 'UNEXPECTED_RECORD_COUNT'
+  ) {
+    return `record_count:${nodeKey}`;
+  }
+  if (
+    code === 'MISSING_CREDENTIAL' ||
+    code === 'CREDENTIAL_NOT_FOUND' ||
+    code === 'OAUTH_TOKEN_REVOKED' ||
+    code === 'EXPIRED_OR_INVALID_TOKEN'
+  ) {
+    return `credential:${nodeKey}`;
+  }
+  if (code === 'UNQUOTED_SHEET_RANGE' || code === 'INVALID_SPREADSHEET_RANGE') {
+    return `sheet_range:${nodeKey}`;
+  }
+  if (code === 'INVALID_NODE_CONFIG' || code === 'INVALID_STATIC_JSON') {
+    return `node_config:${nodeKey}:${rootCause.includes('sampleInputJson') ? 'sampleInputJson' : rootCause.slice(0, 30)}`;
+  }
+  return `${code}:${nodeKey}`;
+}
+
 function addFinding(
   findings: DiagnosticFinding[],
   seenKeys: Set<string>,
   finding: Omit<DiagnosticFinding, 'id'>,
 ) {
   const nodeKey = finding.affectedNodeId ?? 'graph';
-  const isRecordCountCode =
-    finding.code === 'RECORD_COUNT_ASSERTION_MISMATCH' ||
-    finding.code === 'RECORD_COUNT_MIN_VIOLATION' ||
-    finding.code === 'UNEXPECTED_RECORD_COUNT';
-
-  const key = isRecordCountCode
-    ? `record_count:${nodeKey}`
-    : `${finding.code}:${nodeKey}:${finding.rootCause.slice(0, 40)}`;
+  const key = canonicalFindingKey(finding.code, nodeKey, finding.rootCause);
   if (seenKeys.has(key)) return;
 
   if (
@@ -90,6 +108,30 @@ function addFinding(
   });
 }
 
+function solutionForMappingOrConfigIssue(code: string, message: string, fallback: string): string {
+  switch (code) {
+    case 'MISSING_SPREADSHEET_ID':
+      return 'Paste your target Google Spreadsheet ID or URL in the node configuration (or connect a Create Spreadsheet step upstream).';
+    case 'UNQUOTED_SHEET_RANGE':
+      return 'Wrap sheet tab names that contain spaces in single quotes, e.g. \'GitHub Issues\'!A:D.';
+    case 'MISSING_REQUIRED_CONFIG':
+      if (/owner/i.test(message)) return 'Enter the GitHub repository owner and name (e.g., owner/repo) in Node Inspector.';
+      if (/url/i.test(message)) return 'Enter a valid public https:// API URL in the HTTP Request node.';
+      if (/recipient|"to"/i.test(message)) return 'Enter the recipient email address and subject line in Node Inspector.';
+      if (/chatId/i.test(message)) return 'Enter your Telegram Chat ID in Node Inspector.';
+      return 'Fill in all required fields highlighted in Node Inspector.';
+    case 'PLACEHOLDER_VALUE':
+      return 'Replace placeholder values (such as example.com or YOUR_SPREADSHEET_ID) with real values.';
+    case 'INCOMPATIBLE_PATH_SYNTAX':
+      return 'Use a plain dot/bracket path (e.g. "records") instead of {{...}} or $ template syntax.';
+    case 'UNRESOLVABLE_EXPRESSION':
+    case 'INVALID_EXPRESSION':
+      return 'Fix the template expression to reference valid upstream fields like {{input}} or {{nodes.<id>.<field>}}.';
+    default:
+      return fallback;
+  }
+}
+
 export function diagnoseWorkflow(params: {
   workflowId?: string;
   workflowName?: string;
@@ -107,9 +149,75 @@ export function diagnoseWorkflow(params: {
   const nodeMap = new Map<string, WorkflowNode>(graph.nodes.map((n) => [n.id, n]));
   const credMap = new Map<string, DoctorCredentialHealth>(credentials.map((c) => [c.id, c]));
 
+  // Evaluate credential health first so Step 1 static validation doesn't create duplicate credential warnings
+  const allowServerGeminiKey = Boolean(process.env.GEMINI_DEFAULT_API_KEY?.trim());
+  for (const node of graph.nodes) {
+    const def = getNodeDefinition(node.type);
+    if (!def?.requiresCredential) continue;
+    if (!node.credentialId) {
+      if (
+        node.type === 'ai_text_processor' &&
+        (allowServerGeminiKey ||
+          credentials.some((c) => c.provider === 'gemini' && c.healthStatus === 'HEALTHY'))
+      ) {
+        continue;
+      }
+      addFinding(findings, seen, {
+        code: 'MISSING_CREDENTIAL',
+        severity: 'error',
+        category: 'credentials',
+        affectedNodeId: node.id,
+        affectedNodeLabel: node.label,
+        rootCause: `Node "${node.label}" requires a ${def.credentialProvider ?? 'provider'} credential but none is attached.`,
+        evidence: `credentialId is empty on ${node.type}.`,
+        recommendedSolution: `Connect or attach a valid ${def.credentialProvider ?? ''} credential in the Node Inspector.`,
+        autoFixAvailable: false,
+      });
+    } else {
+      const cred = credMap.get(node.credentialId);
+      if (!cred) {
+        addFinding(findings, seen, {
+          code: 'CREDENTIAL_NOT_FOUND',
+          severity: 'error',
+          category: 'credentials',
+          affectedNodeId: node.id,
+          affectedNodeLabel: node.label,
+          rootCause: `Attached credential (${node.credentialId}) no longer exists in this workspace.`,
+          evidence: `credentialId=${node.credentialId}`,
+          recommendedSolution: 'Select or connect an active workspace credential on this node.',
+          autoFixAvailable: false,
+        });
+      } else if (
+        cred.healthStatus === 'REVOKED' ||
+        cred.healthStatus === 'EXPIRED' ||
+        cred.healthStatus === 'INVALID' ||
+        cred.healthStatus === 'INSUFFICIENT_SCOPES' ||
+        (cred.tokenExpiresAt && cred.tokenExpiresAt.getTime() < Date.now())
+      ) {
+        const isRevoked = cred.healthStatus === 'REVOKED';
+        addFinding(findings, seen, {
+          code: isRevoked ? 'OAUTH_TOKEN_REVOKED' : 'EXPIRED_OR_INVALID_TOKEN',
+          severity: 'error',
+          category: 'credentials',
+          affectedNodeId: node.id,
+          affectedNodeLabel: node.label,
+          rootCause: isRevoked
+            ? `Credential "${cred.name}" was revoked and can no longer auto-refresh.`
+            : `Credential "${cred.name}" is ${cred.healthStatus} or expired.`,
+          evidence: safeEvidence(cred.lastError ?? cred.tokenExpiresAt?.toISOString() ?? cred.healthStatus),
+          recommendedSolution: isRevoked
+            ? 'Reconnect your account in Credentials to issue a new token.'
+            : 'Reconnect or verify the credential in Credentials.',
+          autoFixAvailable: false,
+        });
+      }
+    }
+  }
+
   // 1. Static graph validation (invalid node configs, unsupported node types, data mappings, cycles)
   const validation = validateWorkflowGraph(graph.nodes, graph.edges);
   for (const issue of validation.issues) {
+    if (issue.code === 'MISSING_CREDENTIAL') continue; // handled deterministically above with credential health context
     const node = issue.nodeId ? nodeMap.get(issue.nodeId) : undefined;
     if (issue.code === 'INVALID_NODE_TYPE') {
       addFinding(findings, seen, {
@@ -124,6 +232,9 @@ export function diagnoseWorkflow(params: {
         autoFixAvailable: true,
       });
     } else if (issue.code === 'INVALID_NODE_CONFIG') {
+      if (issue.message.includes('sampleInputJson') || issue.message.includes('Sample Input JSON')) {
+        continue; // Step 2 emits the dedicated INVALID_STATIC_JSON finding with parse error evidence
+      }
       addFinding(findings, seen, {
         code: 'INVALID_NODE_CONFIG',
         severity: 'error',
@@ -141,6 +252,7 @@ export function diagnoseWorkflow(params: {
       issue.code === 'DATA_MAPPING_MISMATCH' ||
       issue.code === 'INVALID_SHEETS_VALUES' ||
       issue.code === 'UNRESOLVABLE_EXPRESSION' ||
+      issue.code === 'INVALID_EXPRESSION' ||
       issue.code === 'WRONG_ARRAY_PATH' ||
       issue.code === 'MISSING_UPSTREAM_FIELD' ||
       issue.code === 'AMBIGUOUS_UPSTREAM_INPUT' ||
@@ -149,19 +261,27 @@ export function diagnoseWorkflow(params: {
       issue.code === 'PLACEHOLDER_VALUE' ||
       issue.code === 'MISSING_SPREADSHEET_ID'
     ) {
+      const fallbackSolution =
+        'Align upstream output field paths (e.g. arrayPath / {{input}}) with downstream node expectations.';
       addFinding(findings, seen, {
         code: issue.code,
         severity: issue.severity === 'error' ? 'error' : 'warning',
-        category: 'mapping',
+        category:
+          issue.code === 'MISSING_SPREADSHEET_ID' || issue.code === 'UNQUOTED_SHEET_RANGE'
+            ? 'sheets'
+            : issue.code === 'MISSING_REQUIRED_CONFIG' || issue.code === 'PLACEHOLDER_VALUE'
+              ? 'config'
+              : 'mapping',
         affectedNodeId: node?.id,
         affectedNodeLabel: node?.label,
         rootCause: issue.message,
         evidence: safeEvidence(node?.config ?? {}),
-        recommendedSolution:
-          issue.code === 'INCOMPATIBLE_PATH_SYNTAX'
-            ? 'Use a plain dot/bracket path (e.g. "records") instead of {{...}} or $ template syntax.'
-            : 'Align upstream output field paths (e.g. arrayPath / {{input}}) with downstream node expectations.',
-        autoFixAvailable: true,
+        recommendedSolution: solutionForMappingOrConfigIssue(
+          issue.code,
+          issue.message,
+          fallbackSolution,
+        ),
+        autoFixAvailable: issue.code !== 'MISSING_SPREADSHEET_ID' && issue.code !== 'MISSING_REQUIRED_CONFIG',
       });
     } else if (
       issue.code === 'RECORD_COUNT_ASSERTION_MISMATCH' ||
@@ -201,78 +321,25 @@ export function diagnoseWorkflow(params: {
       addFinding(findings, seen, {
         code: issue.code,
         severity: issue.severity === 'error' ? 'error' : 'warning',
-        category: issue.code === 'MISSING_CREDENTIAL' ? 'credentials' : 'config',
+        category: 'config',
         affectedNodeId: node?.id,
         affectedNodeLabel: node?.label,
         rootCause: issue.message,
         evidence: `Graph validation ${issue.severity} (${issue.code})`,
         recommendedSolution:
-          issue.code === 'MISSING_CREDENTIAL'
-            ? 'Connect or select an account credential in the Node Inspector.'
-            : 'Fix this validation issue in the visual workflow editor.',
-        autoFixAvailable: issue.code !== 'MISSING_CREDENTIAL',
+          issue.code === 'DISCONNECTED_NODE' || issue.code === 'UNREACHABLE_NODE'
+            ? 'Connect this node to an upstream step or remove it from the canvas.'
+            : issue.code === 'MISSING_TRIGGER'
+              ? 'Add a Manual, Schedule, or Webhook trigger at the start of the workflow.'
+              : 'Fix this validation issue in the visual workflow editor.',
+        autoFixAvailable: true,
       });
     }
   }
 
-  // 2. Per-node deep inspection (credentials, Google Sheets ranges, JSON configs, bulk record counts)
+  // 2. Per-node deep inspection (Google Sheets ranges, dedupe keys, JSON configs, bulk record counts)
   for (const node of graph.nodes) {
-    const def = getNodeDefinition(node.type);
     const cfg = (node.config ?? {}) as Record<string, unknown>;
-
-    // Missing or expired credentials
-    if (def?.requiresCredential) {
-      if (!node.credentialId) {
-        addFinding(findings, seen, {
-          code: 'MISSING_CREDENTIAL',
-          severity: 'error',
-          category: 'credentials',
-          affectedNodeId: node.id,
-          affectedNodeLabel: node.label,
-          rootCause: `Node "${node.label}" requires a ${def.credentialProvider ?? 'provider'} credential but none is attached.`,
-          evidence: `credentialId is empty on ${node.type}.`,
-          recommendedSolution: `Attach a valid ${def.credentialProvider ?? ''} credential in the Node Inspector.`,
-          autoFixAvailable: false,
-        });
-      } else {
-        const cred = credMap.get(node.credentialId);
-        if (!cred) {
-          addFinding(findings, seen, {
-            code: 'CREDENTIAL_NOT_FOUND',
-            severity: 'error',
-            category: 'credentials',
-            affectedNodeId: node.id,
-            affectedNodeLabel: node.label,
-            rootCause: `Attached credential (${node.credentialId}) no longer exists in this workspace.`,
-            evidence: `credentialId=${node.credentialId}`,
-            recommendedSolution: 'Re-select an active workspace credential on this node.',
-            autoFixAvailable: false,
-          });
-        } else if (
-          cred.healthStatus === 'REVOKED' ||
-          cred.healthStatus === 'EXPIRED' ||
-          cred.healthStatus === 'INVALID' ||
-          (cred.tokenExpiresAt && cred.tokenExpiresAt.getTime() < Date.now())
-        ) {
-          const isRevoked = cred.healthStatus === 'REVOKED';
-          addFinding(findings, seen, {
-            code: isRevoked ? 'OAUTH_TOKEN_REVOKED' : 'EXPIRED_OR_INVALID_TOKEN',
-            severity: 'error',
-            category: 'credentials',
-            affectedNodeId: node.id,
-            affectedNodeLabel: node.label,
-            rootCause: isRevoked
-              ? `Credential "${cred.name}" was revoked and can no longer auto-refresh.`
-              : `Credential "${cred.name}" is ${cred.healthStatus} or expired.`,
-            evidence: safeEvidence(cred.lastError ?? cred.tokenExpiresAt?.toISOString() ?? cred.healthStatus),
-            recommendedSolution: isRevoked
-              ? 'Reconnect your Google account in Credentials / Integrations to issue a new refresh token.'
-              : 'Trigger a token refresh or reconnect the credential in Credentials / Integrations.',
-            autoFixAvailable: false,
-          });
-        }
-      }
-    }
 
     // Incorrect Google Sheets range
     if (node.type.startsWith('google_sheets_') && typeof cfg.range === 'string') {

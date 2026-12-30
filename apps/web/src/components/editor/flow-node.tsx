@@ -22,7 +22,7 @@ import {
   Terminal,
   Webhook,
 } from 'lucide-react';
-import { getNodeDefinition, type NodeCategory } from '@flowforge/shared';
+import { describeCronSchedule, getNodeDefinition, normalizeTimezone, type NodeCategory } from '@flowforge/shared';
 
 export interface FlowNodeData extends Record<string, unknown> {
   nodeType: string;
@@ -108,16 +108,52 @@ function renderIcon(iconName: string) {
   }
 }
 
-function getConfigSummary(nodeType: string, config: Record<string, unknown>): string {
+function getConfigSummary(
+  nodeType: string,
+  config: Record<string, unknown>,
+  hasError?: boolean,
+  hasWarning?: boolean,
+): string {
   switch (nodeType) {
     case 'schedule_trigger':
-      return `${String(config.cron ?? '0 8 * * *')} (${String(config.timezone ?? 'UTC')})`;
+      return describeCronSchedule(
+        String(config.cron ?? '0 8 * * *'),
+        normalizeTimezone(String(config.timezone ?? 'UTC')),
+      );
     case 'webhook_trigger':
       return `${String(config.method ?? 'POST')} ${String(config.path ?? '/hooks')}`;
-    case 'http_request':
-      return `${String(config.method ?? 'GET')} ${String(config.url ?? '').slice(0, 32)}`;
+    case 'http_request': {
+      const url = String(config.url ?? '').trim();
+      return url ? `${String(config.method ?? 'GET')} ${url.slice(0, 32)}` : 'Needs Endpoint URL';
+    }
     case 'ai_text_processor':
       return `${String(config.model ?? 'gemini-3.5-flash-lite')}`;
+    case 'github_list_issues':
+    case 'github_get_repo':
+    case 'github_list_prs':
+    case 'github_get_pr':
+    case 'github_list_commits': {
+      const owner = String(config.owner ?? '').trim();
+      const repo = String(config.repo ?? '').trim();
+      return owner && repo ? `${owner}/${repo}` : 'Needs Owner / Repo';
+    }
+    case 'google_sheets_append_row':
+    case 'google_sheets_upsert_row':
+    case 'google_sheets_read_range':
+    case 'google_sheets_update_cells': {
+      const sid = String(config.spreadsheetIdOrUrl ?? '').trim();
+      return sid ? String(config.range ?? 'Sheet1!A:Z') : 'Needs Spreadsheet ID';
+    }
+    case 'gmail_create_draft':
+    case 'gmail_send_message': {
+      const to = String(config.to ?? '').trim();
+      const subject = String(config.subject ?? '').trim();
+      return to && subject ? `To: ${to}` : 'Needs Recipient / Subject';
+    }
+    case 'telegram_send_message': {
+      const chatId = String(config.chatId ?? '').trim();
+      return chatId ? `Chat ${chatId}` : 'Needs Chat ID';
+    }
     case 'if_else':
       return `${String(config.leftOperand ?? '')} ${String(config.operator ?? 'equals')} ${String(config.rightOperand ?? '')}`;
     case 'filter':
@@ -133,7 +169,7 @@ function getConfigSummary(nodeType: string, config: Record<string, unknown>): st
         ? `Expect ${String(config.expectedCount)} records`
         : 'Validate schema & uniqueness';
     default:
-      return 'Configured';
+      return hasError || hasWarning ? 'Needs setup' : 'Ready';
   }
 }
 
@@ -206,7 +242,7 @@ export const FlowForgeNode = React.memo(function FlowForgeNode({
       {/* Body */}
       <div className="px-3 py-2">
         <p className="truncate text-[11px] text-[var(--text-muted)]">
-          {getConfigSummary(data.nodeType, data.config)}
+          {getConfigSummary(data.nodeType, data.config, data.hasError, data.hasWarning)}
         </p>
         {data.execStatus && (
           <div className="mt-1.5 flex items-center justify-between text-[10px]">

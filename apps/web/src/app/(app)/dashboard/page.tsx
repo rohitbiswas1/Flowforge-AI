@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Circle,
@@ -12,6 +13,7 @@ import {
   Plus,
   Sparkles,
   Workflow,
+  X,
 } from 'lucide-react';
 import { AiWorkflowModal, type AiProposal } from '@/components/ai/ai-workflow-modal';
 import { useApp } from '@/components/providers/app-provider';
@@ -56,6 +58,15 @@ interface DashboardData {
     hasAddedCredential: boolean;
     hasRunExecution: boolean;
   };
+  alerts?: Array<{
+    id: string;
+    workflowId?: string | null;
+    type: string;
+    severity: string;
+    title: string;
+    message: string;
+    createdAt: string;
+  }>;
 }
 
 export default function DashboardPage() {
@@ -122,6 +133,17 @@ export default function DashboardPage() {
     };
   }, [activeWorkspace, loadDashboard]);
 
+  async function dismissAlert(alertId: string) {
+    if (!activeWorkspace) return;
+    setData((prev) =>
+      prev ? { ...prev, alerts: (prev.alerts ?? []).filter((a) => a.id !== alertId) } : prev,
+    );
+    await fetch(
+      `/api/backend/workspaces/${activeWorkspace.id}/dashboard/alerts/${alertId}/dismiss`,
+      { method: 'POST' },
+    ).catch(() => {});
+  }
+
   async function useQuickTemplate(templateId: string) {
     if (!activeWorkspace) return;
     const res = await fetch(
@@ -151,7 +173,7 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Workspace summary for {activeWorkspace?.name ?? (activeError ? 'unavailable workspace' : 'loading workspace...')}
+            {`Workspace summary for ${activeWorkspace?.name ?? (activeError ? 'unavailable workspace' : 'loading workspace...')}`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -183,6 +205,43 @@ export default function DashboardPage() {
         />
       )}
 
+      {data?.alerts && data.alerts.length > 0 && (
+        <div className="space-y-2">
+          {data.alerts.map((alert) => (
+            <div
+              key={alert.id}
+              className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold text-amber-100">{alert.title}</p>
+                  <p className="text-[11px] leading-relaxed text-amber-200/90">{alert.message}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {alert.workflowId && (
+                  <Link href={`/workflows/${alert.workflowId}/editor`}>
+                    <Button size="sm" variant="outline">
+                      Open Workflow
+                    </Button>
+                  </Link>
+                )}
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Dismiss notification"
+                  title="Dismiss notification"
+                  onClick={() => void dismissAlert(alert.id)}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {(isInitialLoading || data) && (
         <>
           {/* Metrics */}
@@ -196,7 +255,7 @@ export default function DashboardPage() {
                 value:
                   data?.stats.successRate !== null && data?.stats.successRate !== undefined
                     ? `${data.stats.successRate}%`
-                    : 'No runs yet',
+                    : 'N/A',
               },
             ].map((stat) => (
               <Card key={stat.label} className="p-4">
@@ -402,8 +461,9 @@ export default function DashboardPage() {
           }
           const body = (await res.json()) as { workflow: { id: string } };
           toast('AI workflow saved as draft', 'success');
+          await loadDashboard();
           router.refresh();
-          router.push(`/workflows/${body.workflow.id}/editor`);
+          return { workflowId: body.workflow.id };
         }}
       />
     </div>

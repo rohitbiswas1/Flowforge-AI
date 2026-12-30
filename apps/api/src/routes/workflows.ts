@@ -4,6 +4,8 @@ import { NodeCategory, prisma, WorkflowStatus, WorkspaceRole, type Prisma } from
 import {
   CreateVersionSchema,
   CreateWorkflowSchema,
+  findWorkflowBlockers,
+  normalizeTimezone,
   SaveDraftSchema,
   SimulateWorkflowRequestSchema,
   UpdateWorkflowSchema,
@@ -13,12 +15,14 @@ import {
   type WorkflowGraph,
   type WorkflowNode,
 } from '@flowforge/shared';
+import type { AppEnv } from '../config/env.js';
 import { simulateWorkflowDag } from '../engine/simulator.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { syncWorkflowSchedules } from '../queue/scheduler.js';
 import { recordAuditLog } from '../services/audit.js';
 import { selfHealWorkflow } from '../services/self-healer.js';
+import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 import { hashWebhookSecret } from './webhooks.js';
 
 function mapNodeCategory(cat: string): NodeCategory {
@@ -31,6 +35,7 @@ function mapNodeCategory(cat: string): NodeCategory {
 
 export function createWorkflowsRouter(
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+  env?: Pick<AppEnv, 'GEMINI_DEFAULT_API_KEY'>,
 ) {
   const router = Router({ mergeParams: true });
   router.use(requireAuth);
@@ -93,9 +98,10 @@ export function createWorkflowsRouter(
       const data = CreateWorkflowSchema.parse(req.body);
       const workspaceId = req.workspace!.workspaceId;
       const userId = req.authUser!.id;
+      const uniqueName = await resolveUniqueWorkflowName(workspaceId, data.name);
 
       const defaultGraph = data.graphJson ?? {
-        name: data.name,
+        name: uniqueName,
         description: data.description,
         privacyMode: data.privacyMode ?? false,
         nodes: [],
@@ -107,11 +113,11 @@ export function createWorkflowsRouter(
           data: {
             workspaceId,
             createdById: userId,
-            name: data.name,
+            name: uniqueName,
             description: data.description ?? null,
             status: WorkflowStatus.DRAFT,
             privacyMode: data.privacyMode ?? false,
-            draftGraphJson: defaultGraph as object,
+            draftGraphJson: { ...defaultGraph, name: uniqueName } as object,
           },
         });
 
@@ -121,7 +127,7 @@ export function createWorkflowsRouter(
             version: 1,
             changelog: 'Initial draft',
             createdById: userId,
-            graphJson: defaultGraph as object,
+            graphJson: { ...defaultGraph, name: uniqueName } as object,
             nodes: {
               create: defaultGraph.nodes.map((n) => ({
                 nodeKey: n.id,
@@ -252,22 +258,30 @@ export function createWorkflowsRouter(
           throw new ApiError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
         }
 
-        const latestGraph = existing.versions[0]?.graphJson ?? {
-          name: `${existing.name} (Copy)`,
-          nodes: [],
-          edges: [],
-          privacyMode: existing.privacyMode,
-        };
+        const duplicateName = await resolveUniqueWorkflowName(
+          req.workspace!.workspaceId,
+          existing.name,
+        );
+
+        const baseGraph = (existing.draftGraphJson ??
+          existing.versions[0]?.graphJson ?? {
+            name: duplicateName,
+            nodes: [],
+            edges: [],
+            privacyMode: existing.privacyMode,
+          }) as Record<string, unknown>;
+        const clonedGraph = { ...baseGraph, name: duplicateName };
 
         const duplicated = await prisma.$transaction(async (tx) => {
           const wf = await tx.workflow.create({
             data: {
               workspaceId: req.workspace!.workspaceId,
               createdById: req.authUser!.id,
-              name: `${existing.name} (Copy)`,
+              name: duplicateName,
               description: existing.description,
               status: WorkflowStatus.DRAFT,
               privacyMode: existing.privacyMode,
+              draftGraphJson: clonedGraph as object,
             },
           });
 
@@ -277,7 +291,7 @@ export function createWorkflowsRouter(
               version: 1,
               changelog: `Duplicated from ${existing.name}`,
               createdById: req.authUser!.id,
-              graphJson: latestGraph as object,
+              graphJson: clonedGraph as object,
             },
           });
 
@@ -701,12 +715,49 @@ export function createWorkflowsRouter(
         const edges = healed.graph.edges;
         const validation = healed.validation;
 
-        if (!validation.executionReady) {
+        const [wsCredentials, authUserRecord] = await Promise.all([
+          prisma.credential.findMany({
+            where: { workspaceId },
+            select: { id: true, provider: true, healthStatus: true, lastError: true },
+          }),
+          prisma.user.findUnique({
+            where: { id: req.authUser!.id },
+            select: { timezone: true },
+          }),
+        ]);
+
+        // Normalize legacy timezone aliases (e.g. Asia/Calcutta -> Asia/Kolkata) and silent UTC
+        const userTz = normalizeTimezone(authUserRecord?.timezone, 'UTC');
+        let tzNormalized = false;
+        for (const node of nodes) {
+          if (node.type !== 'schedule_trigger') continue;
+          const cfg = (node.config ?? {}) as Record<string, unknown>;
+          const curTz = String(cfg.timezone ?? 'UTC').trim() || 'UTC';
+          const nextTz =
+            curTz === 'UTC' && userTz !== 'UTC'
+              ? userTz
+              : normalizeTimezone(curTz, userTz);
+          if (nextTz !== curTz) {
+            cfg.timezone = nextTz;
+            node.config = cfg;
+            tzNormalized = true;
+          }
+        }
+
+        const allowServerGeminiKey = Boolean(
+          env?.GEMINI_DEFAULT_API_KEY?.trim() || process.env.GEMINI_DEFAULT_API_KEY?.trim(),
+        );
+        const blockers = findWorkflowBlockers(nodes, edges, wsCredentials, {
+          allowServerGeminiKey,
+        });
+
+        if (!validation.executionReady || blockers.length > 0) {
           throw new ApiError(
             400,
             'WORKFLOW_NOT_READY',
-            'Workflow must have at least one Trigger and zero validation errors before activation.',
-            { issues: validation.issues },
+            blockers[0]?.message ||
+              'Resolve all validation errors, missing credentials, and required parameters before activating.',
+            { blockers, issues: validation.issues },
           );
         }
 
@@ -714,7 +765,7 @@ export function createWorkflowsRouter(
           where: { id: workflow.id },
           data: {
             status: WorkflowStatus.ACTIVE,
-            ...(healed.healed
+            ...(healed.healed || tzNormalized
               ? {
                   draftGraphJson: { ...(rawGraph ?? {}), nodes, edges } as object,
                   revision: { increment: 1 },
@@ -790,7 +841,7 @@ export function createWorkflowsRouter(
 
         const updated = await prisma.workflow.update({
           where: { id: workflow.id },
-          data: { status: WorkflowStatus.INACTIVE },
+          data: { status: WorkflowStatus.DRAFT },
         });
 
         await syncWorkflowSchedules(workflow.id, workspaceId, [], false);
@@ -1014,6 +1065,8 @@ export function createWorkflowsRouter(
                 workflowRevision: workflow.revision,
                 expectedRecordCount: simulation.expectedRecordCount,
                 recordMetrics: { ...simulation.recordMetrics },
+                warnings: simulation.warnings,
+                emptyPayloadWarning: simulation.emptyPayloadWarning,
                 estimatedDurationMs: simulation.estimatedDurationMs,
                 actualApiCalls: simulation.actualApiCalls,
                 estimatedApiCalls: simulation.estimatedApiCalls,

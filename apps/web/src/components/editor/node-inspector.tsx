@@ -3,14 +3,17 @@
 import * as React from 'react';
 import { Copy, KeyRound, Trash2, X } from 'lucide-react';
 import {
+  describeCronSchedule,
   extractMappableFields,
   getFieldMappingRule,
   getNodeDefinition,
+  normalizeTimezone,
   previewSafeExpression,
   resolveMappedValueForField,
   validateNodeConfig,
   type MappableField,
   type NodeFieldSchema,
+  type ValidationIssue,
 } from '@flowforge/shared';
 import type { FlowCanvasNode } from './flow-node';
 import { Badge } from '@/components/ui/badge';
@@ -23,22 +26,6 @@ export interface CredentialOption {
   maskedPreview: string;
   healthStatus?: string;
   lastError?: string | null;
-}
-
-function describeCron(cron: string): string {
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length !== 5) return 'Custom cron expression (expected 5 fields)';
-  const [min, hour, dom, mon, dow] = parts;
-  if (min?.startsWith('*/') && hour === '*') {
-    return `Every ${min.slice(2)} minutes`;
-  }
-  if (dom === '*' && mon === '*' && dow === '*' && hour !== '*' && min !== '*') {
-    return `Every day at ${hour?.padStart(2, '0')}:${min?.padStart(2, '0')}`;
-  }
-  if (dom === '*' && mon === '*' && dow === '1' && hour !== '*') {
-    return `Every Monday at ${hour?.padStart(2, '0')}:${(min ?? '0').padStart(2, '0')}`;
-  }
-  return `Cron: ${cron}`;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -54,6 +41,8 @@ export function NodeInspector({
   node,
   credentials,
   upstreamSamples = [],
+  nodeIssues = [],
+  userTimezone,
   readOnly,
   collapsed = false,
   onClosePanel,
@@ -67,6 +56,8 @@ export function NodeInspector({
   node: FlowCanvasNode | null;
   credentials: CredentialOption[];
   upstreamSamples?: Array<{ nodeId: string; label: string; nodeType: string; sample: unknown }>;
+  nodeIssues?: ValidationIssue[];
+  userTimezone?: string;
   readOnly: boolean;
   collapsed?: boolean;
   onClosePanel?: () => void;
@@ -81,10 +72,13 @@ export function NodeInspector({
   const [mappingWarning, setMappingWarning] = React.useState<string | null>(null);
   const browserTimezone = React.useMemo(
     () =>
-      typeof Intl !== 'undefined'
-        ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-        : 'UTC',
-    [],
+      normalizeTimezone(
+        userTimezone ||
+          (typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+            : 'UTC'),
+      ),
+    [userTimezone],
   );
 
   React.useEffect(() => {
@@ -108,6 +102,8 @@ export function NodeInspector({
 
   const def = getNodeDefinition(node.data.nodeType);
   const validation = validateNodeConfig(node.data.nodeType, node.data.config);
+  const hasNodeError = !validation.success || nodeIssues.some((i) => i.severity === 'error');
+  const hasNodeWarning = nodeIssues.some((i) => i.severity === 'warning');
   const matchingCredentials = def?.credentialProvider
     ? credentials.filter((c) => c.provider === def.credentialProvider)
     : credentials;
@@ -182,8 +178,8 @@ export function NodeInspector({
           <p className="truncate text-[11px] text-[var(--text-muted)]">{node.data.nodeType}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          <Badge tone={validation.success ? 'emerald' : 'rose'}>
-            {validation.success ? 'Valid' : 'Invalid'}
+          <Badge tone={hasNodeError ? 'rose' : hasNodeWarning ? 'amber' : 'emerald'}>
+            {hasNodeError ? 'Invalid' : hasNodeWarning ? 'Needs Setup' : 'Valid'}
           </Badge>
           {onClosePanel && (
             <button
@@ -234,10 +230,12 @@ export function NodeInspector({
         {node.data.nodeType === 'schedule_trigger' && (
           <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
             <p>
-              Schedule Preview: {describeCron(String(node.data.config.cron ?? '0 8 * * *'))} (
-              {String(node.data.config.timezone ?? 'UTC')})
+              {`Schedule Preview: ${describeCronSchedule(
+                String(node.data.config.cron ?? '0 8 * * *'),
+                normalizeTimezone(String(node.data.config.timezone ?? 'UTC')),
+              )}`}
             </p>
-            {String(node.data.config.timezone ?? 'UTC') === 'UTC' &&
+            {normalizeTimezone(String(node.data.config.timezone ?? 'UTC')) === 'UTC' &&
               browserTimezone !== 'UTC' &&
               !readOnly && (
                 <button
@@ -245,7 +243,7 @@ export function NodeInspector({
                   onClick={() => updateField('timezone', browserTimezone)}
                   className="text-[11px] font-medium text-violet-400 hover:underline"
                 >
-                  Use my timezone ({browserTimezone})
+                  {`Switch to local timezone (${browserTimezone})`}
                 </button>
               )}
           </div>
@@ -360,17 +358,32 @@ export function NodeInspector({
           </div>
         )}
 
-        {/* Validation Errors */}
-        {!validation.success && (
-          <div className="space-y-1 rounded-md border border-rose-500/30 bg-rose-500/10 p-3">
-            <p className="text-[11px] font-medium text-rose-400">Configuration Errors</p>
-            {validation.errors.map((err) => (
-              <p key={err} className="text-[11px] text-rose-300">
-                • {err}
+        {/* Validation Errors & Setup Issues */}
+        {(!validation.success || nodeIssues.length > 0) && (() => {
+          const schemaErrors = !validation.success ? validation.errors : [];
+          return (
+            <div className="space-y-1 rounded-md border border-rose-500/30 bg-rose-500/10 p-3">
+              <p className="text-[11px] font-medium text-rose-400">
+                {hasNodeError ? 'Configuration Issues' : 'Setup Needed'}
               </p>
-            ))}
-          </div>
-        )}
+              {schemaErrors.map((err) => (
+                <p key={err} className="text-[11px] text-rose-300">
+                  {`• ${err}`}
+                </p>
+              ))}
+              {nodeIssues
+                .filter((issue) => !schemaErrors.some((e) => issue.message.includes(e)))
+                .map((issue, idx) => (
+                  <p
+                    key={`${issue.code}-${idx}`}
+                    className={`text-[11px] ${issue.severity === 'error' ? 'text-rose-300' : 'text-amber-300'}`}
+                  >
+                    {`• ${issue.message}`}
+                  </p>
+                ))}
+            </div>
+          );
+        })()}
 
         {/* Ports */}
         {def && (

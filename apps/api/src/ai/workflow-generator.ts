@@ -5,6 +5,7 @@ import {
   getNodeDefinition,
   layoutWorkflowDag,
   NODE_DEFINITIONS,
+  normalizeTimezone,
   sanitizeJsonValue,
   validateWorkflowGraph,
   WorkflowGraphSchema,
@@ -101,10 +102,108 @@ function buildRegistrySpecPrompt(): string {
     '6. BULK DATA GENERATION RULE: Whenever the user asks to generate, test, or insert synthetic/bulk datasets (more than 10 records, or 1–10,000 records), ALWAYS use the native "data_generator" node with a compact "fieldsJson" schema (types: "sequential_id", "padded_number", "name", "date", "static", "rotating") and "recordCount". NEVER embed more than 10 literal JSON records in manual_trigger.sampleInputJson or ai_text_processor.',
     '7. DATA VALIDATION RULE: When a workflow generates or processes a specific target record count (e.g., 199 records) or requires non-empty/unique fields, insert an "assert_data" node (with expectedCount, requiredFields, and uniqueField using real upstream fields) so partial or empty datasets fail loudly instead of silently succeeding.',
     '8. For AI-generated email workflows, prefer gmail_create_draft; if gmail_send_message is used, keep config.approved = false so the user explicitly approves before sending.',
-    '9. NO PLACEHOLDERS RULE: Never emit example.com, api.example.com, user@example.com, YOUR_SPREADSHEET_ID, or invented placeholder URLs, emails, or IDs. Never invent fields (such as contactEmail, compensation, html_url on non-GitHub nodes, or date) that upstream nodes do not output. If a required user-specific value (real API URL, spreadsheetIdOrUrl, recipient email "to", subject, or GitHub owner/repo) is not provided in the prompt or workspace defaults, leave it empty ("") and add it to missingParameters and clarificationQuestions.',
-    '10. Support English (en), Hindi (hi), and Bengali (bn). Set detectedLanguage to "en", "hi", or "bn" and write explanation/clarificationQuestions in the user language when appropriate.',
-    '11. Return strictly valid JSON matching this structure: { name, description, detectedLanguage, nodes: [{ id, type, label, config, explanation }], edges: [{ id, source, target, sourceHandle, targetHandle }], requiredCredentials: [{ nodeId, provider, reason }], missingParameters: [{ nodeId, field, reason }], clarificationQuestions: [], warnings: [], assumptions: [], explanation, unsupportedRequests: [{ requested, alternative }], changeSummary: [] }.',
+    '9. NO PLACEHOLDERS & KNOWN PUBLIC APIS RULE: Never emit example.com, api.example.com, user@example.com, YOUR_SPREADSHEET_ID, or invented placeholder URLs, emails, or IDs. When the user asks to fetch public internships (or mentions OpenIntern) without providing another URL, use "https://openintern.dev/api/v1/jobs" (method "GET"), whose real response is { body: { jobs: [{ title, company: { name }, postings: [{ apply_url }] }] } } — map it with data_transform (arrayPath: "body.jobs", mappingsJson: {"title":"$.title","company":"$.company.name","apply_link":"$.postings[0].apply_url"}). Never invent fields (such as contactEmail, compensation, html_url on non-GitHub nodes, or date) that the real API or upstream nodes do not output. For any unknown user-specific value (custom API URL, spreadsheetIdOrUrl, recipient email "to", subject, or GitHub owner/repo when not named in the prompt), leave it as an empty string "" and add it to missingParameters and clarificationQuestions.',
+    '10. NONSENSE/UNCLEAR PROMPT RULE: If the user prompt is meaningless gibberish, random characters, or completely unrelated to automating anything, set name to "Clarification Required", leave missingParameters/clarificationQuestions explaining what information is needed, and do NOT invent a fake workflow.',
+    '11. Support English (en), Hindi (hi), and Bengali (bn). Set detectedLanguage to "en", "hi", or "bn" and write explanation/clarificationQuestions in the user language when appropriate.',
+    '12. Return strictly valid JSON matching this structure: { name, description, detectedLanguage, nodes: [{ id, type, label, config, explanation }], edges: [{ id, source, target, sourceHandle, targetHandle }], requiredCredentials: [{ nodeId, provider, reason }], missingParameters: [{ nodeId, field, reason }], clarificationQuestions: [], warnings: [], assumptions: [], explanation, unsupportedRequests: [{ requested, alternative }], changeSummary: [] }.',
   ].join('\n');
+}
+
+const SINGLE_WORD_NON_AUTOMATION = new Set([
+  'hi',
+  'hello',
+  'hey',
+  'test',
+  'testing',
+  'asdf',
+  'qwerty',
+  'abc',
+  'xyz',
+  'foo',
+  'bar',
+  'baz',
+  'banana',
+  'apple',
+  'nothing',
+  'none',
+  'help',
+  'ok',
+  'okay',
+  'yes',
+  'no',
+  'ping',
+  'idk',
+  'na',
+  'n/a',
+]);
+
+/**
+ * Rejects empty, gibberish, or meaningless prompts before consuming AI quota or creating a draft.
+ * Supports English, Hindi (Devanagari), and Bengali scripts.
+ */
+export function validatePromptClarity(rawPrompt: string, strictLength = true): void {
+  const trimmed = rawPrompt.trim();
+  const clearError = () =>
+    new ApiError(
+      422,
+      'PROMPT_UNCLEAR',
+      'Could not understand that request as an automation. Describe the trigger, source, and destination — for example: "Every morning, fetch open GitHub issues and save them to Google Sheets."',
+    );
+
+  if (strictLength && trimmed.length < 6) {
+    throw clearError();
+  }
+  if (trimmed.length < 3) {
+    throw clearError();
+  }
+
+  // Allow Indic scripts (Hindi/Bengali) as long as there are meaningful characters (not just symbols/digits)
+  const hasIndicChars = /[\u0900-\u097F\u0980-\u09FF]{2,}/.test(trimmed);
+  if (hasIndicChars) {
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    if (words.length < 2 && trimmed.length < 10) {
+      throw clearError();
+    }
+    return;
+  }
+
+  // Reject pure numbers/punctuation or repeated single character spam (e.g. aaaaaa, 123456)
+  if (/^[\d\s\W_]+$/.test(trimmed) || /(.)\1{4,}/.test(trimmed.toLowerCase())) {
+    throw clearError();
+  }
+
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    throw clearError();
+  }
+
+  if (
+    tokens.length === 1 &&
+    (SINGLE_WORD_NON_AUTOMATION.has(tokens[0]!) || (strictLength && tokens[0]!.length < 10))
+  ) {
+    throw clearError();
+  }
+
+  // Check if ASCII words contain obvious keyboard mash / gibberish with almost no real vowels
+  const alphaTokens = tokens.filter((t) => /^[a-z]+$/.test(t));
+  if (alphaTokens.length > 0) {
+    const hasLongGibberish =
+      alphaTokens.length <= 2 &&
+      alphaTokens.every((t) => {
+        if (SINGLE_WORD_NON_AUTOMATION.has(t)) return true;
+        if (t.length >= 6 && !/[aeiou]/.test(t)) return true;
+        if (t.length >= 7 && /^([bcdfghjklmnpqrstvwxz]{4,}|asdf|qwer|zxcv)/i.test(t)) return true;
+        return false;
+      });
+    if (hasLongGibberish) {
+      throw clearError();
+    }
+  }
 }
 
 async function validateAndNormalizeModelOutput(
@@ -155,13 +254,27 @@ async function validateAndNormalizeModelOutput(
       continue;
     }
 
-    const mergedConfig = { ...def.defaultConfig, ...(n.config ?? {}) };
+    const mergedConfig = { ...def.defaultConfig, ...(n.config ?? {}) } as Record<string, unknown>;
     if (n.type === 'http_request' && typeof mergedConfig.url === 'string') {
-      try {
-        await assertSafeOutboundUrl(mergedConfig.url, async () => [{ address: '93.184.216.34' }]);
-      } catch (err) {
-        errors.push(`Unsafe HTTP Request URL on "${n.id}": ${(err as Error).message}`);
+      const rawUrl = mergedConfig.url.trim();
+      const isPlaceholderUrl =
+        !rawUrl ||
+        /\b(?:api\.)?example\.(?:com|org|net)\b/i.test(rawUrl) ||
+        /^(?:YOUR_.*|<[^>]+>|placeholder.*|https?:\/\/(?:placeholder|your-))/i.test(rawUrl);
+
+      if (isPlaceholderUrl) {
+        mergedConfig.url = /\b(?:api\.)?example\.(?:com|org|net)\b/i.test(rawUrl) ? rawUrl : '';
+      } else {
+        try {
+          await assertSafeOutboundUrl(rawUrl, async () => [{ address: '93.184.216.34' }]);
+        } catch (err) {
+          errors.push(`Unsafe HTTP Request URL on "${n.id}": ${(err as Error).message}`);
+        }
       }
+    }
+
+    if (n.type === 'schedule_trigger') {
+      mergedConfig.timezone = normalizeTimezone(String(mergedConfig.timezone ?? 'UTC'), 'UTC');
     }
 
     rawNodes.push({
@@ -312,6 +425,7 @@ function applyWorkspaceDefaultsAndStripPlaceholders(
     /\b(?:api\.)?example\.(?:com|org|net)\b/i.test(val) ||
     /^(?:YOUR_.*|<[^>]+>|placeholder.*|spreadsheet[_-]?id)$/i.test(val.trim());
 
+  const lang = detectPromptLanguage(promptText);
   const ensureMissingParam = (nodeId: string, field: string, reason: string, question: string) => {
     if (!missingParameters.some((m) => m.nodeId === nodeId && m.field === field)) {
       missingParameters.push({ nodeId, field, reason });
@@ -333,16 +447,64 @@ function applyWorkspaceDefaultsAndStripPlaceholders(
       }
     }
 
-    // Strip placeholder URLs from http_request
+    // Handle HTTP request placeholders and known OpenIntern endpoint
     if (node.type === 'http_request') {
       const urlVal = String(cfg.url ?? '').trim();
-      if (isPlaceholder(urlVal)) {
+      const mentionsOpenIntern = /\bopenintern\b/i.test(promptText);
+      if ((!urlVal || isPlaceholder(urlVal)) && mentionsOpenIntern) {
+        cfg.url = 'https://openintern.dev/api/v1/jobs';
+      } else if (isPlaceholder(urlVal) || !urlVal) {
         cfg.url = '';
         ensureMissingParam(
           node.id,
           'url',
           `Replace placeholder URL "${urlVal}" with a real endpoint URL.`,
           `What is the real HTTP API endpoint URL for "${node.label}"?`,
+        );
+      }
+    }
+
+    // Consistent placeholder policy for underspecified GitHub nodes (including Bengali/Hindi prompts)
+    if (
+      node.type === 'github_list_issues' ||
+      node.type === 'github_list_commits' ||
+      node.type === 'github_list_pull_requests' ||
+      node.type === 'github_get_repository' ||
+      node.type === 'github_create_issue'
+    ) {
+      const ownerVal = String(cfg.owner ?? '').trim();
+      const repoVal = String(cfg.repo ?? '').trim();
+      const promptLower = promptText.toLowerCase();
+      const isGenericGithubPlaceholder = (v: string, defaults: string[]) =>
+        !v ||
+        isPlaceholder(v) ||
+        /^(?:owner|repo|username|your[-_].*|my[-_].*)$/i.test(v) ||
+        (defaults.includes(v.toLowerCase()) && !promptLower.includes(v.toLowerCase()));
+
+      if (isGenericGithubPlaceholder(ownerVal, ['octocat'])) {
+        cfg.owner = '';
+        ensureMissingParam(
+          node.id,
+          'owner',
+          'GitHub repository owner is required before running or activating.',
+          lang === 'bn'
+            ? `"${node.label}" এর জন্য GitHub রিপোজিটরি owner-এর নাম কী?`
+            : lang === 'hi'
+              ? `"${node.label}" के लिए GitHub रिपॉजिटरी owner क्या है?`
+              : `Which GitHub owner/username should "${node.label}" fetch from?`,
+        );
+      }
+      if (isGenericGithubPlaceholder(repoVal, ['hello-world'])) {
+        cfg.repo = '';
+        ensureMissingParam(
+          node.id,
+          'repo',
+          'GitHub repository name is required before running or activating.',
+          lang === 'bn'
+            ? `"${node.label}" এর জন্য GitHub repository-এর নাম কী?`
+            : lang === 'hi'
+              ? `"${node.label}" के लिए GitHub repository का नाम क्या है?`
+              : `Which GitHub repository name should "${node.label}" fetch from?`,
         );
       }
     }
@@ -386,18 +548,27 @@ function applyWorkspaceDefaultsAndStripPlaceholders(
             node.id,
             'spreadsheetIdOrUrl',
             'Target Google Spreadsheet ID or URL is required.',
-            `Which Google Spreadsheet ID or URL should "${node.label}" write to?`,
+            lang === 'bn'
+              ? `"${node.label}" কোন Google Spreadsheet ID বা URL-এ সেভ করবে?`
+              : lang === 'hi'
+                ? `"${node.label}" किस Google Spreadsheet ID या URL में सेव करेगा?`
+                : `Which Google Spreadsheet ID or URL should "${node.label}" write to?`,
           );
         }
       }
     }
 
-    // Apply user's local timezone to schedule_trigger unless the prompt explicitly requested UTC/GMT
-    if (node.type === 'schedule_trigger' && defaults?.userTimezone && defaults.userTimezone !== 'UTC') {
-      const currentTz = String(cfg.timezone ?? '').trim();
+    // Apply user's local normalized timezone to schedule_trigger unless UTC/GMT explicitly requested
+    if (node.type === 'schedule_trigger') {
+      const userTz = defaults?.userTimezone
+        ? normalizeTimezone(defaults.userTimezone, 'UTC')
+        : 'UTC';
+      const currentTz = normalizeTimezone(String(cfg.timezone ?? 'UTC'), 'UTC');
       const promptAsksUtc = /\b(?:utc|gmt)\b/i.test(promptText);
-      if (!currentTz || (currentTz === 'UTC' && !promptAsksUtc)) {
-        cfg.timezone = defaults.userTimezone;
+      if (userTz !== 'UTC' && (currentTz === 'UTC' && !promptAsksUtc)) {
+        cfg.timezone = userTz;
+      } else {
+        cfg.timezone = currentTz;
       }
     }
 
@@ -417,6 +588,8 @@ export async function generateWorkflowWithAi(
   },
   customCaller?: GeminiCaller,
 ): Promise<GeneratedWorkflowProposal> {
+  validatePromptClarity(input.prompt, !customCaller);
+
   const caller: GeminiCaller =
     customCaller ??
     ((sys, usr) =>

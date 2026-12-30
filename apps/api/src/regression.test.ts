@@ -6,13 +6,17 @@ import { prisma } from '@flowforge/database';
 import { getNodeDefinition, OFFICIAL_TEMPLATE_SPECS, validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
-import { generateWorkflowWithAi, type GeminiCaller } from './ai/workflow-generator.js';
+import { generateWorkflowWithAi, validatePromptClarity, type GeminiCaller } from './ai/workflow-generator.js';
 import {
   callGeminiWithRetryAndFallback,
+  isTextCapableGeminiModel,
   listAvailableGeminiModels,
 } from './ai/gemini-client.js';
 import { selfHealWorkflow } from './services/self-healer.js';
 import { diagnoseWorkflow } from './services/workflow-doctor.js';
+import { auditActiveWorkflows, clearWorkflowAuditCooldownForTest } from './services/workflow-audit.js';
+import { consumeDefaultAiQuota, getDailyAiUsage, refundDefaultAiQuota } from './services/default-ai-quota.js';
+import { simulateWorkflowDag } from './engine/simulator.js';
 import { executeGithubNode } from './integrations/providers/github.js';
 import { executeGmailNode } from './integrations/providers/gmail.js';
 import { executeGoogleSheetsNode } from './integrations/providers/google-sheets.js';
@@ -738,5 +742,514 @@ describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () =
       await prisma.execution.delete({ where: { id: execRecord.id } }).catch(() => {});
       await prisma.workflow.delete({ where: { id: workflow.id } }).catch(() => {});
     }
+  });
+
+  it('P0/P1: blocks invalid Activate, restores DRAFT on Deactivate, audits active UTC schedules, and resolves duplicate names', async () => {
+    const ownerRecord = await prisma.user.findUniqueOrThrow({ where: { id: ownerId } });
+    await prisma.user.update({ where: { id: ownerId }, data: { timezone: 'Asia/Calcutta' } });
+
+    const invalidWfRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'QA Blocked Activation Flow',
+        graphJson: {
+          name: 'QA Blocked Activation Flow',
+          nodes: [
+            {
+              id: 't1',
+              type: 'schedule_trigger',
+              category: 'trigger',
+              label: 'Daily Trigger',
+              position: { x: 0, y: 0 },
+              config: { cron: '0 8 * * *', timezone: 'Asia/Calcutta' },
+            },
+            {
+              id: 's1',
+              type: 'google_sheets_append_rows',
+              category: 'output',
+              label: 'Sheets Append',
+              position: { x: 240, y: 0 },
+              config: { spreadsheetIdOrUrl: '', range: 'Sheet1!A:B', valuesJson: '{{input}}' },
+            },
+          ],
+          edges: [{ id: 'e1', source: 't1', target: 's1' }],
+        },
+      }),
+    });
+    expect(invalidWfRes.status).toBe(201);
+    const invalidWf = (await invalidWfRes.json()) as { workflow: { id: string; name: string } };
+
+    // Duplicate name auto-suffixes cleanly
+    const dupNameRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'QA Blocked Activation Flow' }),
+    });
+    expect(dupNameRes.status).toBe(201);
+    const dupNameWf = (await dupNameRes.json()) as { workflow: { id: string; name: string } };
+    expect(dupNameWf.workflow.name).toBe('QA Blocked Activation Flow (2)');
+
+    // Activate must be blocked on server for missing spreadsheet ID & missing credentials
+    const blockedActivate = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${invalidWf.workflow.id}/activate`,
+      { method: 'POST', headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    expect(blockedActivate.status).toBe(400);
+    const blockedBody = (await blockedActivate.json()) as {
+      error?: { code?: string; details?: { blockers?: Array<{ code: string }> } };
+    };
+    expect(blockedBody.error?.code).toBe('WORKFLOW_NOT_READY');
+    expect(blockedBody.error?.details?.blockers?.some((b) => b.code === 'MISSING_SPREADSHEET_ID')).toBe(
+      true,
+    );
+
+    // Valid workflow activates cleanly and deactivates back to DRAFT (never INACTIVE)
+    const validWfRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'QA Valid Active Flow',
+        graphJson: {
+          name: 'QA Valid Active Flow',
+          nodes: [
+            {
+              id: 't1',
+              type: 'schedule_trigger',
+              category: 'trigger',
+              label: 'Daily Schedule',
+              position: { x: 0, y: 0 },
+              config: { cron: '0 8 * * *', timezone: 'Asia/Calcutta' },
+            },
+            {
+              id: 'o1',
+              type: 'console_output',
+              category: 'output',
+              label: 'Console Log',
+              position: { x: 240, y: 0 },
+              config: { prefix: 'ok' },
+            },
+          ],
+          edges: [{ id: 'e1', source: 't1', target: 'o1' }],
+        },
+      }),
+    });
+    expect(validWfRes.status).toBe(201);
+    const validWf = (await validWfRes.json()) as { workflow: { id: string } };
+
+    const actRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${validWf.workflow.id}/activate`,
+      { method: 'POST', headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    expect(actRes.status).toBe(200);
+    const actBody = (await actRes.json()) as {
+      workflow: { status: string; draftGraphJson?: { nodes?: Array<{ config: { timezone?: string } }> } };
+    };
+    expect(actBody.workflow.status).toBe('ACTIVE');
+    expect(actBody.workflow.draftGraphJson?.nodes?.[0]?.config?.timezone).toBe('Asia/Kolkata');
+
+    const deactRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${validWf.workflow.id}/deactivate`,
+      { method: 'POST', headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    expect(deactRes.status).toBe(200);
+    const deactBody = (await deactRes.json()) as { workflow: { status: string } };
+    expect(deactBody.workflow.status).toBe('DRAFT');
+
+    // Audit migrates silent UTC active schedule + pauses already-ACTIVE invalid workflow & sends alerts
+    await prisma.workflow.update({
+      where: { id: invalidWf.workflow.id },
+      data: {
+        status: 'ACTIVE',
+        draftGraphJson: {
+          name: invalidWf.workflow.name,
+          nodes: [
+            {
+              id: 't1',
+              type: 'schedule_trigger',
+              category: 'trigger',
+              label: 'UTC Trigger',
+              position: { x: 0, y: 0 },
+              config: { cron: '0 8 * * *', timezone: 'UTC' },
+            },
+            {
+              id: 's1',
+              type: 'google_sheets_append_rows',
+              category: 'output',
+              label: 'Sheets Append',
+              position: { x: 240, y: 0 },
+              config: { spreadsheetIdOrUrl: '', range: 'Sheet1!A:B', valuesJson: '{{input}}' },
+            },
+          ],
+          edges: [{ id: 'e1', source: 't1', target: 's1' }],
+        },
+      },
+    });
+    clearWorkflowAuditCooldownForTest();
+    const auditRes = await auditActiveWorkflows({ workspaceId, force: true });
+    expect(auditRes.migratedScheduleWorkflowIds).toContain(invalidWf.workflow.id);
+    expect(auditRes.pausedWorkflowIds).toContain(invalidWf.workflow.id);
+
+    const dashAlertsRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/dashboard`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const dashAlertsBody = (await dashAlertsRes.json()) as {
+      alerts: Array<{ type: string; workflowId: string | null }>;
+    };
+    expect(dashAlertsBody.alerts.some((a) => a.type === 'WORKFLOW_PAUSED_INVALID')).toBe(true);
+    expect(dashAlertsBody.alerts.some((a) => a.type === 'SCHEDULE_TIMEZONE_MIGRATED')).toBe(true);
+
+    await prisma.user.update({ where: { id: ownerId }, data: { timezone: ownerRecord.timezone } });
+    await prisma.workflow.deleteMany({
+      where: { id: { in: [invalidWf.workflow.id, dupNameWf.workflow.id, validWf.workflow.id] } },
+    });
+  });
+
+  it('P0/P1: deduplicates Doctor findings, validates Bengali/Internships AI generation, filters text-only models, and refunds quota on failure', async () => {
+    const diag = diagnoseWorkflow({
+      workflowName: 'Doctor Dedupe Check',
+      credentials: [],
+      graph: {
+        name: 'Doctor Dedupe Check',
+        nodes: [
+          {
+            id: 't1',
+            type: 'manual_trigger',
+            category: 'trigger',
+            label: 'Trigger',
+            position: { x: 0, y: 0 },
+            config: { sampleInputJson: '{}' },
+          },
+          {
+            id: 's1',
+            type: 'google_sheets_append_rows',
+            category: 'output',
+            label: 'Append',
+            position: { x: 240, y: 0 },
+            config: { spreadsheetIdOrUrl: '', range: 'Sheet1!A:B', valuesJson: '{{input}}' },
+          },
+        ],
+        edges: [{ id: 'e1', source: 't1', target: 's1' }],
+      },
+    });
+    const credFindings = diag.findings.filter((f) => f.category === 'credentials');
+    expect(credFindings).toHaveLength(1);
+    const sheetMissing = diag.findings.find((f) => f.code === 'MISSING_SPREADSHEET_ID');
+    expect(sheetMissing?.recommendedSolution).toContain('Spreadsheet');
+
+    // Nonsense rejected cleanly; Bengali accepted cleanly
+    expect(() => validatePromptClarity('asdfghjkl', true)).toThrow();
+    expect(() => validatePromptClarity('123456', true)).toThrow();
+    expect(() =>
+      validatePromptClarity('প্রতিদিন সকালে GitHub issues এনে Google Sheet এ রাখো', true),
+    ).not.toThrow();
+
+    // Bengali prompt creates draft with empty placeholder owner/repo & clarification question
+    const bengaliCaller: GeminiCaller = async () => ({
+      text: JSON.stringify({
+        name: 'দৈনিক গিটহাব ইস্যু সিঙ্ক',
+        description: 'গিটহাব থেকে ইস্যু এনে গুগল শিটে সংরক্ষণ করে',
+        detectedLanguage: 'bn',
+        explanation: 'প্রতিদিন সকালে গিটহাব ইস্যু এনে গুগল শিটে যোগ করবে।',
+        nodes: [
+          {
+            id: 'n1',
+            type: 'schedule_trigger',
+            label: 'প্রতিদিন সকাল ৮টা',
+            explanation: 'প্রতিদিন সকালে চলবে',
+            config: { cron: '0 8 * * *', timezone: 'UTC' },
+          },
+          {
+            id: 'n2',
+            type: 'github_list_issues',
+            label: 'GitHub ইস্যু আনুন',
+            explanation: 'খোলা ইস্যু আনবে',
+            config: { owner: 'octocat', repo: 'hello-world', state: 'open' },
+          },
+          {
+            id: 'n3',
+            type: 'google_sheets_append_rows',
+            label: 'Google Sheet-এ যোগ করুন',
+            explanation: 'শিটে সারি যোগ করবে',
+            config: {
+              spreadsheetIdOrUrl: '',
+              range: "'GitHub Issues'!A:D",
+              valuesJson: '{{input}}',
+            },
+          },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2' },
+          { id: 'e2', source: 'n2', target: 'n3' },
+        ],
+        requiredCredentials: [],
+        missingParameters: [],
+        clarificationQuestions: [],
+        warnings: [],
+        assumptions: [],
+        unsupportedRequests: [],
+        changeSummary: [],
+      }),
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 55,
+      usage: { totalTokenCount: 250 },
+      finishReason: 'STOP',
+    });
+
+    const bnRes = await generateWorkflowWithAi(
+      {
+        prompt: 'প্রতিদিন সকালে GitHub issues এনে Google Sheet এ রাখো',
+        apiKey: 'mock-key',
+        workspaceDefaults: { userTimezone: 'Asia/Calcutta' },
+      },
+      bengaliCaller,
+    );
+    expect(bnRes.graph.nodes[0]?.config.timezone).toBe('Asia/Kolkata');
+    expect(bnRes.graph.nodes[1]?.config.owner).toBe('');
+    expect(bnRes.graph.nodes[2]?.config.spreadsheetIdOrUrl).toBe('');
+    expect(bnRes.clarificationQuestions.length).toBeGreaterThanOrEqual(2);
+
+    // Internships prompt using OpenIntern endpoint succeeds with zero example.com URLs
+    const internshipsCaller: GeminiCaller = async () => ({
+      text: JSON.stringify({
+        name: 'Morning Internships to Google Sheets',
+        description: 'Fetches open internships and writes Title, Company, and Apply Link.',
+        detectedLanguage: 'en',
+        explanation: 'Fetches internship jobs daily and appends them to Internships tab.',
+        nodes: [
+          {
+            id: 'n1',
+            type: 'schedule_trigger',
+            label: 'Every Morning',
+            explanation: 'Runs daily at 08:00 local time',
+            config: { cron: '0 8 * * *', timezone: 'Asia/Kolkata' },
+          },
+          {
+            id: 'n2',
+            type: 'http_request',
+            label: 'Fetch OpenIntern Jobs',
+            explanation: 'Calls OpenIntern public API',
+            config: { method: 'GET', url: 'https://openintern.dev/api/v1/jobs' },
+          },
+          {
+            id: 'n3',
+            type: 'google_sheets_append_rows',
+            label: 'Save to Internships Tab',
+            explanation: 'Writes title, company, and apply link',
+            config: {
+              spreadsheetIdOrUrl: '',
+              range: 'Internships!A:C',
+              columnOrderJson: '["title","company.name","postings.0.apply_url"]',
+              valuesJson: '{{input.jobs}}',
+            },
+          },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2' },
+          { id: 'e2', source: 'n2', target: 'n3' },
+        ],
+        requiredCredentials: [],
+        missingParameters: [],
+        clarificationQuestions: [],
+        warnings: [],
+        assumptions: [],
+        unsupportedRequests: [],
+        changeSummary: [],
+      }),
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 60,
+      usage: { totalTokenCount: 280 },
+      finishReason: 'STOP',
+    });
+
+    const internRes = await generateWorkflowWithAi(
+      {
+        prompt:
+          'Every morning, fetch internships and save title, company and apply link to a Google Sheet tab named Internships.',
+        apiKey: 'mock-key',
+      },
+      internshipsCaller,
+    );
+    expect((internRes.graph.nodes[1]?.config as Record<string, unknown>).url).toBe(
+      'https://openintern.dev/api/v1/jobs',
+    );
+    expect(JSON.stringify(internRes.graph)).not.toContain('example.com');
+
+    // Text-only Gemini model filter excludes image/tts/live/robotics models
+    expect(isTextCapableGeminiModel('gemini-3.5-flash-lite')).toBe(true);
+    expect(isTextCapableGeminiModel('gemini-2.5-flash')).toBe(true);
+    expect(isTextCapableGeminiModel('gemini-2.5-flash-image')).toBe(false);
+    expect(isTextCapableGeminiModel('gemini-2.5-flash-preview-tts')).toBe(false);
+    expect(isTextCapableGeminiModel('gemini-live-2.5-flash')).toBe(false);
+    expect(isTextCapableGeminiModel('gemini-robotics-er-1.5-preview')).toBe(false);
+
+    // Quota refunds cleanly on failed generation
+    const beforeUsage = await getDailyAiUsage(ownerId);
+    await consumeDefaultAiQuota({ userId: ownerId, kind: 'generation', bypassMinuteLimit: true });
+    await refundDefaultAiQuota({ userId: ownerId, kind: 'generation' });
+    const afterUsage = await getDailyAiUsage(ownerId);
+    expect(afterUsage.generationUsed).toBe(beforeUsage.generationUsed);
+  });
+
+  it('P1: persists simulations with empty-payload warnings, separates Live vs Simulation filters, and tracks Simulations excluded in analytics', async () => {
+    const wfRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'QA Simulation Persistence Flow',
+        graphJson: {
+          name: 'QA Simulation Persistence Flow',
+          nodes: [
+            {
+              id: 't1',
+              type: 'manual_trigger',
+              category: 'trigger',
+              label: 'Manual Trigger',
+              position: { x: 0, y: 0 },
+              config: { sampleInputJson: '{}' },
+            },
+            {
+              id: 'g1',
+              type: 'gmail_create_draft',
+              category: 'action',
+              label: 'Create Draft',
+              position: { x: 240, y: 0 },
+              config: { to: 'team@domain.org', subject: 'Digest', bodyTemplate: '{{input.summary}}' },
+            },
+          ],
+          edges: [{ id: 'e1', source: 't1', target: 'g1' }],
+        },
+      }),
+    });
+    expect(wfRes.status).toBe(201);
+    const wf = (await wfRes.json()) as { workflow: { id: string } };
+
+    // Unit check for simulator emptyPayloadWarning
+    const directSim = await simulateWorkflowDag({
+      graph: {
+        name: 'Empty Sample Test',
+        privacyMode: false,
+        nodes: [
+          {
+            id: 't1',
+            type: 'manual_trigger',
+            category: 'trigger',
+            label: 'Manual Trigger',
+            position: { x: 0, y: 0 },
+            config: { sampleInputJson: '{}' },
+          },
+          {
+            id: 'g1',
+            type: 'gmail_create_draft',
+            category: 'action',
+            label: 'Create Draft',
+            position: { x: 240, y: 0 },
+            config: { to: 'team@domain.org', subject: 'Hello', bodyTemplate: '{{input.summary}}' },
+          },
+        ],
+        edges: [{ id: 'e1', source: 't1', target: 'g1' }],
+      },
+      sampleInput: {},
+    });
+    expect(directSim.emptyPayloadWarning).toBeTruthy();
+    expect(directSim.warnings.length).toBeGreaterThanOrEqual(1);
+
+    const simApiRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/workflows/${wf.workflow.id}/simulate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ownerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ persistSimulation: true }),
+      },
+    );
+    expect(simApiRes.status).toBe(200);
+
+    const simListRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/executions?type=simulation`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    expect(simListRes.status).toBe(200);
+    const simListBody = (await simListRes.json()) as {
+      executions: Array<{ workflowId: string; isSimulation: boolean }>;
+    };
+    expect(simListBody.executions.some((e) => e.workflowId === wf.workflow.id && e.isSimulation)).toBe(
+      true,
+    );
+
+    const liveListRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/executions?type=live`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    const liveListBody = (await liveListRes.json()) as {
+      executions: Array<{ workflowId: string; isSimulation: boolean }>;
+    };
+    expect(liveListBody.executions.some((e) => e.workflowId === wf.workflow.id && e.isSimulation)).toBe(
+      false,
+    );
+
+    const analyticsRes = await fetch(
+      `${baseUrl}/api/v1/workspaces/${workspaceId}/dashboard/analytics?days=30&workflowId=${wf.workflow.id}`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    expect(analyticsRes.status).toBe(200);
+    const analyticsBody = (await analyticsRes.json()) as {
+      analytics: { totals: { totalExecutions: number; simulationExecutions: number; successRate: number | null } };
+    };
+    expect(analyticsBody.analytics.totals.simulationExecutions).toBeGreaterThanOrEqual(1);
+    expect(analyticsBody.analytics.totals.totalExecutions).toBe(0);
+    expect(analyticsBody.analytics.totals.successRate).toBeNull();
+
+    await prisma.execution.deleteMany({ where: { workflowId: wf.workflow.id } });
+    await prisma.workflow.delete({ where: { id: wf.workflow.id } });
+
+    // P2: Leave workspace & Delete account danger-zone API verification
+    const tempUser = await prisma.user.create({
+      data: {
+        email: `qa-temp-${Date.now()}@flowforge.local`,
+        name: 'Disposable QA User',
+        passwordHash: null,
+      },
+    });
+    const tempToken = await new SignJWT({ sub: tempUser.id, email: tempUser.email, name: tempUser.name })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(new TextEncoder().encode(env.AUTH_SECRET));
+    await prisma.workspaceMember.create({
+      data: { workspaceId, userId: tempUser.id, role: 'EDITOR' },
+    });
+
+    const leaveRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/leave`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tempToken}` },
+    });
+    expect(leaveRes.status).toBe(204);
+
+    const delAcctRes = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${tempToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ confirmation: 'DELETE' }),
+    });
+    expect(delAcctRes.status).toBe(204);
+    const deletedCheck = await prisma.user.findUnique({ where: { id: tempUser.id } });
+    expect(deletedCheck).toBeNull();
   });
 });

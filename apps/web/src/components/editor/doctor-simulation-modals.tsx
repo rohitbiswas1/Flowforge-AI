@@ -46,6 +46,8 @@ export interface SimulationReport {
   actualApiCalls?: number;
   estimatedApiCalls: number;
   estimatedAiTokens: number;
+  warnings?: string[];
+  emptyPayloadWarning?: string;
   nodeResults: SimulationNodeOutput[];
 }
 
@@ -117,28 +119,49 @@ export function SimulationModal({
             <div className="flex items-center gap-2">
               <FlaskConical className="h-4 w-4 text-violet-400" />
               <Badge tone="amber">SIMULATION (NO SIDE EFFECTS)</Badge>
-              <Badge tone={simulation.status === 'SUCCESS' ? 'emerald' : 'rose'}>
-                {simulation.status}
+              <Badge
+                tone={
+                  simulation.status !== 'SUCCESS'
+                    ? 'rose'
+                    : simulation.emptyPayloadWarning || (simulation.warnings?.length ?? 0) > 0
+                      ? 'amber'
+                      : 'emerald'
+                }
+              >
+                {simulation.status === 'SUCCESS' &&
+                (simulation.emptyPayloadWarning || (simulation.warnings?.length ?? 0) > 0)
+                  ? 'SUCCESS (WITH WARNINGS)'
+                  : simulation.status}
               </Badge>
             </div>
             <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-muted)]">
-              <span>Records: {simulation.expectedRecordCount ?? 'N/A'}</span>
+              <span>{`Records: ${simulation.expectedRecordCount ?? 'N/A'}`}</span>
               {simulation.recordMetrics && (
                 <span>
-                  (Gen: {simulation.recordMetrics.generated ?? '-'} • Proc:{' '}
-                  {simulation.recordMetrics.processed ?? '-'} • Write:{' '}
-                  {simulation.recordMetrics.wouldWrite ?? '-'} • Readback:{' '}
-                  {simulation.recordMetrics.mockReadback ?? '-'})
+                  {`(Gen: ${simulation.recordMetrics.generated ?? '-'} • Proc: ${simulation.recordMetrics.processed ?? '-'} • Write: ${simulation.recordMetrics.wouldWrite ?? '-'} • Readback: ${simulation.recordMetrics.mockReadback ?? '-'})`}
                 </span>
               )}
-              <span>Est. Duration: {simulation.estimatedDurationMs} ms</span>
+              <span>{`Est. Duration: ${simulation.estimatedDurationMs} ms`}</span>
               <span>
-                Actual API Calls: {simulation.actualApiCalls ?? 0} (Est. Live:{' '}
-                {simulation.estimatedApiCalls})
+                {`Actual API Calls: ${simulation.actualApiCalls ?? 0} (Est. Live: ${simulation.estimatedApiCalls})`}
               </span>
-              <span>Est. AI Tokens: {simulation.estimatedAiTokens}</span>
+              <span>{`Est. AI Tokens: ${simulation.estimatedAiTokens}`}</span>
             </div>
           </div>
+
+          {(simulation.emptyPayloadWarning || (simulation.warnings && simulation.warnings.length > 0)) && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <p className="font-semibold">Dry-Run Warnings</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {simulation.emptyPayloadWarning && <li>{simulation.emptyPayloadWarning}</li>}
+                {(simulation.warnings ?? [])
+                  .filter((w) => w !== simulation.emptyPayloadWarning)
+                  .map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+              </ul>
+            </div>
+          )}
 
           {simulation.validationFailures.length > 0 && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
@@ -289,7 +312,7 @@ export function DoctorModal({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
               <div className="flex items-center gap-2">
                 <Activity className="h-4 w-4 text-violet-400" />
-                <span className="text-xs font-semibold">Health Score: {report.healthScore}/100</span>
+                <span className="text-xs font-semibold">{`Health Score: ${report.healthScore}/100`}</span>
                 <Badge
                   tone={
                     report.status === 'healthy'
@@ -327,7 +350,7 @@ export function DoctorModal({
                       <span className="font-semibold">{f.code}</span>
                       {f.affectedNodeLabel && (
                         <span className="text-[11px] text-[var(--text-muted)]">
-                          Node: {f.affectedNodeLabel}
+                          {`Node: ${f.affectedNodeLabel}`}
                         </span>
                       )}
                     </div>

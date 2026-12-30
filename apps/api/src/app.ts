@@ -100,12 +100,12 @@ export function createApp(env: AppEnv): Express {
   app.use('/api/v1/auth', createAuthRouter(env.AUTH_SECRET, requireAuth, env));
   app.use('/api/v1/auth', createAccountEmailRouter(env, requireAuth));
   app.use('/api/v1/workspaces', createWorkspacesRouter(requireAuth));
-  app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/workflows', createWorkflowsRouter(requireAuth, env));
   app.use('/api/v1/workspaces/:workspaceId/credentials', createCredentialsRouter(env, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/integrations', createIntegrationsRouter(env, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/oauth', createOAuthWorkspaceRouter(env, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/executions', createExecutionsRouter(env.ENCRYPTION_KEY, requireAuth));
-  app.use('/api/v1/workspaces/:workspaceId/dashboard', createDashboardRouter(requireAuth));
+  app.use('/api/v1/workspaces/:workspaceId/dashboard', createDashboardRouter(requireAuth, env));
   app.use('/api/v1/workspaces/:workspaceId/ai', createAiRouter(env, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/doctor', createDoctorRouter(env, requireAuth));
   app.use('/api/v1/workspaces/:workspaceId/notifications', createNotificationsRouter(requireAuth));

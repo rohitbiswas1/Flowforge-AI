@@ -1,9 +1,11 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { prisma, WorkflowStatus, WorkspaceRole, type Prisma } from '@flowforge/database';
+import { normalizeTimezone } from '@flowforge/shared';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
 import { ensureOfficialTemplatesSeeded } from '../services/official-templates.js';
+import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 
 export function createTemplatesRouter(
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
@@ -72,16 +74,42 @@ export function createTemplatesRouter(
           }>;
         };
 
+        const [userRecord, uniqueName] = await Promise.all([
+          prisma.user.findUnique({
+            where: { id: req.authUser!.id },
+            select: { timezone: true },
+          }),
+          resolveUniqueWorkflowName(req.workspace!.workspaceId, template.title),
+        ]);
+        const userTz = normalizeTimezone(userRecord?.timezone, 'UTC');
+
+        const clonedGraph = {
+          ...(graph ?? {}),
+          name: uniqueName,
+          nodes: (graph.nodes ?? []).map((n) => {
+            if (n.type !== 'schedule_trigger') return n;
+            const cfg = { ...(n.config ?? {}) };
+            const curTz = normalizeTimezone(String(cfg.timezone ?? 'UTC'), 'UTC');
+            if (curTz === 'UTC' && userTz !== 'UTC') {
+              cfg.timezone = userTz;
+            } else {
+              cfg.timezone = curTz;
+            }
+            return { ...n, config: cfg };
+          }),
+          edges: graph.edges ?? [],
+        };
+
         const workflow = await prisma.$transaction(async (tx) => {
           const wf = await tx.workflow.create({
             data: {
               workspaceId: req.workspace!.workspaceId,
               createdById: req.authUser!.id,
-              name: template.title,
+              name: uniqueName,
               description: template.description,
               status: WorkflowStatus.DRAFT,
               privacyMode: Boolean(graph.privacyMode),
-              draftGraphJson: template.graphJson as object,
+              draftGraphJson: clonedGraph as object,
             },
           });
 
@@ -91,7 +119,7 @@ export function createTemplatesRouter(
               version: 1,
               changelog: `Created from template: ${template.title}`,
               createdById: req.authUser!.id,
-              graphJson: template.graphJson as object,
+              graphJson: clonedGraph as object,
             },
           });
 

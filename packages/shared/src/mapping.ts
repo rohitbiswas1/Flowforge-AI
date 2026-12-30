@@ -408,5 +408,5 @@ export const SimulateWorkflowRequestSchema = z.object({
   graph: z.unknown().optional(),
   sampleInput: z.unknown().optional(),
   mockOverrides: z.record(z.unknown()).optional(),
-  persistSimulation: z.boolean().default(false),
+  persistSimulation: z.boolean().default(true),
 });

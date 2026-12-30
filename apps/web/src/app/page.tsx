@@ -6,13 +6,17 @@ import {
   Cpu,
   GitBranch,
   KeyRound,
+  LayoutDashboard,
   Lock,
   ShieldCheck,
   Sparkles,
   Workflow,
 } from 'lucide-react';
 import { APP_INFO, OFFICIAL_TEMPLATE_SPECS } from '@flowforge/shared';
+import { auth } from '@/auth';
 import { ApiWarmup } from '@/components/layout/api-warmup';
+
+export const dynamic = 'force-dynamic';
 
 const PREVIEW_STEPS = [
   { label: 'Schedule Trigger', detail: 'Every morning at 08:00 (your timezone)', category: 'Trigger' },
@@ -21,7 +25,10 @@ const PREVIEW_STEPS = [
   { label: 'Append Google Sheet', detail: 'Auto-formatted headers, wrapped rows & dedupe', category: 'Output' },
 ];
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  const session = await auth();
+  const isSignedIn = Boolean(session?.user?.id);
+
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <ApiWarmup />
@@ -42,15 +49,26 @@ export default function LandingPage() {
             <Link href="/guide" className="hover:text-[var(--text)]">
               How to Use
             </Link>
-            <Link href="/login" className="hover:text-[var(--text)]">
-              Log in
-            </Link>
-            <Link
-              href="/register"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
-            >
-              Create account <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            {isSignedIn ? (
+              <Link
+                href="/dashboard"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
+              >
+                <LayoutDashboard className="h-3.5 w-3.5" /> Dashboard
+              </Link>
+            ) : (
+              <>
+                <Link href="/login" className="hover:text-[var(--text)]">
+                  Log in
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
+                >
+                  Create account <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </>
+            )}
           </nav>
         </div>
       </header>
@@ -73,18 +91,29 @@ export default function LandingPage() {
                 schedule.
               </p>
               <div className="flex flex-wrap items-center gap-3">
-                <Link
-                  href="/register"
-                  className="inline-flex h-10 items-center gap-2 rounded-md bg-violet-600 px-5 text-sm font-medium text-white hover:bg-violet-500"
-                >
-                  Create account <ArrowRight className="h-4 w-4" />
-                </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex h-10 items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-5 text-sm font-medium hover:bg-[var(--surface-elevated)]"
-                >
-                  Log in
-                </Link>
+                {isSignedIn ? (
+                  <Link
+                    href="/dashboard"
+                    className="inline-flex h-10 items-center gap-2 rounded-md bg-violet-600 px-5 text-sm font-medium text-white hover:bg-violet-500"
+                  >
+                    <LayoutDashboard className="h-4 w-4" /> Go to Dashboard
+                  </Link>
+                ) : (
+                  <>
+                    <Link
+                      href="/register"
+                      className="inline-flex h-10 items-center gap-2 rounded-md bg-violet-600 px-5 text-sm font-medium text-white hover:bg-violet-500"
+                    >
+                      Create account <ArrowRight className="h-4 w-4" />
+                    </Link>
+                    <Link
+                      href="/login"
+                      className="inline-flex h-10 items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-5 text-sm font-medium hover:bg-[var(--surface-elevated)]"
+                    >
+                      Log in
+                    </Link>
+                  </>
+                )}
                 <Link
                   href="/guide"
                   className="inline-flex h-10 items-center gap-1.5 px-3 text-sm text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -271,12 +300,20 @@ export default function LandingPage() {
             <Link href="/terms" className="hover:text-[var(--text)]">
               Terms
             </Link>
-            <Link href="/login" className="hover:text-[var(--text)]">
-              Log in
-            </Link>
-            <Link href="/register" className="hover:text-[var(--text)]">
-              Create account
-            </Link>
+            {isSignedIn ? (
+              <Link href="/dashboard" className="hover:text-[var(--text)]">
+                Dashboard
+              </Link>
+            ) : (
+              <>
+                <Link href="/login" className="hover:text-[var(--text)]">
+                  Log in
+                </Link>
+                <Link href="/register" className="hover:text-[var(--text)]">
+                  Create account
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </footer>

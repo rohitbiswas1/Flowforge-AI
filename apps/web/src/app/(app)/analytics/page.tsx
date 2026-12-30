@@ -79,10 +79,27 @@ export default function AnalyticsPage() {
   const [data, setData] = React.useState<AnalyticsData | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [days, setDays] = React.useState<'7' | '30' | '90' | 'all'>('30');
+  const [workflowFilter, setWorkflowFilter] = React.useState('');
+  const [workflowsList, setWorkflowsList] = React.useState<Array<{ id: string; name: string }>>([]);
 
   React.useEffect(() => {
     document.title = 'Analytics — FlowForge AI';
   }, []);
+
+  React.useEffect(() => {
+    if (!activeWorkspace) return;
+    fetchWithTimeout(
+      `/api/backend/workspaces/${activeWorkspace.id}/workflows?sortBy=updatedAt&sortOrder=desc`,
+      { cache: 'no-store' },
+      10000,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { workflows?: Array<{ id: string; name: string }> } | null) => {
+        if (body?.workflows) setWorkflowsList(body.workflows);
+      })
+      .catch(() => {});
+  }, [activeWorkspace]);
 
   const loadAnalytics = React.useCallback(async () => {
     if (!activeWorkspace) {
@@ -94,8 +111,12 @@ export default function AnalyticsPage() {
     setLoading(true);
     setError(null);
     try {
+      const params = new URLSearchParams();
+      if (days !== 'all') params.set('days', days);
+      if (workflowFilter) params.set('workflowId', workflowFilter);
+      const qs = params.toString();
       const res = await fetchWithTimeout(
-        `/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics`,
+        `/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics${qs ? `?${qs}` : ''}`,
         { cache: 'no-store' },
         12000,
       );
@@ -110,7 +131,7 @@ export default function AnalyticsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized, days, workflowFilter]);
 
   React.useEffect(() => {
     void loadAnalytics();
@@ -124,16 +145,42 @@ export default function AnalyticsPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Execution Analytics</h1>
           <p className="text-xs text-[var(--text-muted)]">
             Real-time metrics computed from persisted executions, node telemetry, and AI audit logs.
           </p>
         </div>
-        {data && (
-          <Badge tone="neutral">Simulations excluded: {data.totals.simulationExecutions}</Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Date range"
+            value={days}
+            onChange={(e) => setDays(e.target.value as '7' | '30' | '90' | 'all')}
+            className="h-8 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
+          >
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="all">All time</option>
+          </select>
+          <select
+            aria-label="Filter analytics by workflow"
+            value={workflowFilter}
+            onChange={(e) => setWorkflowFilter(e.target.value)}
+            className="h-8 max-w-[200px] rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
+          >
+            <option value="">All workflows</option>
+            {workflowsList.map((wf) => (
+              <option key={wf.id} value={wf.id}>
+                {wf.name}
+              </option>
+            ))}
+          </select>
+          {data && (
+            <Badge tone="neutral">{`Simulations excluded: ${data.totals.simulationExecutions}`}</Badge>
+          )}
+        </div>
       </div>
 
       <WakingServerNotice show={isSlowLoading} />

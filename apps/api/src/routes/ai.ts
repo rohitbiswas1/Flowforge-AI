@@ -5,6 +5,7 @@ import { prisma, WorkflowStatus, WorkspaceRole } from '@flowforge/database';
 import {
   AiEditRequestSchema,
   AiGenerateRequestSchema,
+  normalizeTimezone,
   WorkflowGraphSchema,
 } from '@flowforge/shared';
 import type { AppEnv } from '../config/env.js';
@@ -14,15 +15,21 @@ import { redactSecrets } from '../engine/redact.js';
 import {
   consumeDefaultAiQuota,
   getDailyAiUsage,
+  refundDefaultAiQuota,
   resolveGeminiCredentialForUser,
 } from '../services/default-ai-quota.js';
 import { selfHealWorkflow } from '../services/self-healer.js';
+import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 import { recordAuditLog } from '../services/audit.js';
 import {
   editWorkflowWithAi,
   generateWorkflowWithAi,
+  validatePromptClarity,
 } from '../ai/workflow-generator.js';
-import { listAvailableGeminiModels } from '../ai/gemini-client.js';
+import {
+  isTextCapableGeminiModel,
+  listAvailableGeminiModels,
+} from '../ai/gemini-client.js';
 
 const ApproveDraftSchema = z.object({
   graph: WorkflowGraphSchema,
@@ -81,14 +88,22 @@ export function createAiRouter(
               new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 1500)),
             ]);
             if (liveModels.length > 0) {
-              suggestedModels = liveModels.includes(env.GEMINI_DEFAULT_MODEL)
-                ? [env.GEMINI_DEFAULT_MODEL, ...liveModels.filter((m) => m !== env.GEMINI_DEFAULT_MODEL)]
-                : liveModels;
+              const filteredLive = liveModels.filter(isTextCapableGeminiModel);
+              if (filteredLive.length > 0) {
+                suggestedModels = filteredLive.includes(env.GEMINI_DEFAULT_MODEL)
+                  ? [env.GEMINI_DEFAULT_MODEL, ...filteredLive.filter((m) => m !== env.GEMINI_DEFAULT_MODEL)]
+                  : [env.GEMINI_DEFAULT_MODEL, ...filteredLive];
+              }
             }
           }
         } catch {
           // Keep safe fallback list if model listing fails transiently
         }
+      }
+
+      suggestedModels = Array.from(new Set(suggestedModels.filter(isTextCapableGeminiModel)));
+      if (suggestedModels.length === 0) {
+        suggestedModels = [env.GEMINI_DEFAULT_MODEL];
       }
 
       const dailyQuota = await getDailyAiUsage(req.authUser!.id);
@@ -112,8 +127,11 @@ export function createAiRouter(
     requireWorkspaceRole(WorkspaceRole.EDITOR),
     async (req, res, next) => {
       let resolvedKeyForRedaction: string | undefined;
+      let quotaConsumed = false;
       try {
         const data = AiGenerateRequestSchema.parse(req.body);
+        validatePromptClarity(data.prompt);
+
         const workspaceId = req.workspace!.workspaceId;
         const resolved = await resolveGeminiCredentialForUser({
           workspaceId,
@@ -124,6 +142,7 @@ export function createAiRouter(
 
         if (resolved.source === 'default_server') {
           await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
+          quotaConsumed = true;
         }
 
         const [healthyCreds, userRecord] = await Promise.all([
@@ -138,22 +157,24 @@ export function createAiRouter(
           }),
         ]);
 
+        const reqTz = data.timezone ? normalizeTimezone(data.timezone, 'UTC') : '';
+        const profileTz = normalizeTimezone(userRecord?.timezone, 'UTC');
         const effectiveTimezone =
-          data.timezone && data.timezone !== 'UTC'
-            ? data.timezone
-            : userRecord?.timezone && userRecord.timezone !== 'UTC'
-              ? userRecord.timezone
-              : data.timezone || userRecord?.timezone || 'UTC';
+          reqTz && reqTz !== 'UTC'
+            ? reqTz
+            : profileTz !== 'UTC'
+              ? profileTz
+              : reqTz || profileTz || 'UTC';
 
         if (
-          data.timezone &&
-          data.timezone !== 'UTC' &&
-          userRecord?.timezone === 'UTC'
+          reqTz &&
+          reqTz !== 'UTC' &&
+          (!userRecord?.timezone || normalizeTimezone(userRecord.timezone, 'UTC') === 'UTC' || userRecord.timezone === 'Asia/Calcutta')
         ) {
           await prisma.user
             .update({
               where: { id: req.authUser!.id },
-              data: { timezone: data.timezone },
+              data: { timezone: reqTz },
             })
             .catch(() => {});
         }
@@ -192,6 +213,11 @@ export function createAiRouter(
 
         res.json({ proposal });
       } catch (err) {
+        if (quotaConsumed) {
+          await refundDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' }).catch(
+            () => {},
+          );
+        }
         if (resolvedKeyForRedaction && err instanceof Error) {
           err.message = String(redactSecrets(err.message, [resolvedKeyForRedaction]));
         }
@@ -206,6 +232,7 @@ export function createAiRouter(
     requireWorkspaceRole(WorkspaceRole.EDITOR),
     async (req, res, next) => {
       let resolvedKeyForRedaction: string | undefined;
+      let quotaConsumed = false;
       try {
         const data = AiEditRequestSchema.parse(req.body);
         const workspaceId = req.workspace!.workspaceId;
@@ -218,6 +245,7 @@ export function createAiRouter(
 
         if (resolved.source === 'default_server') {
           await consumeDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' });
+          quotaConsumed = true;
         }
 
         const proposal = await editWorkflowWithAi({
@@ -249,6 +277,11 @@ export function createAiRouter(
 
         res.json({ proposal });
       } catch (err) {
+        if (quotaConsumed) {
+          await refundDefaultAiQuota({ userId: req.authUser!.id, kind: 'generation' }).catch(
+            () => {},
+          );
+        }
         if (resolvedKeyForRedaction && err instanceof Error) {
           err.message = String(redactSecrets(err.message, [resolvedKeyForRedaction]));
         }
@@ -279,16 +312,19 @@ export function createAiRouter(
           );
         }
 
+        const uniqueName = await resolveUniqueWorkflowName(workspaceId, healedGraph.name);
+        const savedGraph = { ...healedGraph, name: uniqueName };
+
         const workflow = await prisma.$transaction(async (tx) => {
           const wf = await tx.workflow.create({
             data: {
               workspaceId,
               createdById: userId,
-              name: healedGraph.name,
-              description: healedGraph.description ?? null,
+              name: uniqueName,
+              description: savedGraph.description ?? null,
               status: WorkflowStatus.DRAFT,
               privacyMode: false,
-              draftGraphJson: healedGraph as object,
+              draftGraphJson: savedGraph as object,
             },
           });
 
@@ -300,7 +336,7 @@ export function createAiRouter(
                 ? `AI Draft: ${data.promptSummary.slice(0, 120)}`
                 : 'AI-generated draft',
               createdById: userId,
-              graphJson: healedGraph as object,
+              graphJson: savedGraph as object,
             },
           });
 

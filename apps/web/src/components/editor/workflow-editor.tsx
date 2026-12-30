@@ -44,9 +44,11 @@ import {
   exportWorkflowToPortable,
   getKnownUpstreamSample,
   getNodeDefinition,
+  normalizeTimezone,
   parsePortableWorkflow,
   validateWorkflowGraph,
   type GraphValidationResult,
+  type ValidationIssue,
   type WorkflowDiagnosticReport,
   type WorkflowEdge,
   type WorkflowGraph,
@@ -140,6 +142,30 @@ function toCanvasNodes(
   }));
 }
 
+function buildEdgeVisuals(sourceHandle?: string | null): Partial<Edge> {
+  if (sourceHandle === 'true') {
+    return {
+      label: 'True',
+      style: { stroke: '#10b981', strokeWidth: 2 },
+      labelStyle: { fill: '#6ee7b7', fontWeight: 600, fontSize: 11 },
+      labelBgStyle: { fill: '#18181b', fillOpacity: 0.9 },
+      labelBgPadding: [4, 6],
+      labelBgBorderRadius: 4,
+    };
+  }
+  if (sourceHandle === 'false') {
+    return {
+      label: 'False',
+      style: { stroke: '#f43f5e', strokeWidth: 2 },
+      labelStyle: { fill: '#fda4af', fontWeight: 600, fontSize: 11 },
+      labelBgStyle: { fill: '#18181b', fillOpacity: 0.9 },
+      labelBgPadding: [4, 6],
+      labelBgBorderRadius: 4,
+    };
+  }
+  return {};
+}
+
 function toCanvasEdges(edges: WorkflowEdge[]): Edge[] {
   return edges.map((e) => ({
     id: e.id,
@@ -148,6 +174,7 @@ function toCanvasEdges(edges: WorkflowEdge[]): Edge[] {
     sourceHandle: e.sourceHandle ?? null,
     targetHandle: e.targetHandle ?? null,
     type: 'smoothstep',
+    ...buildEdgeVisuals(e.sourceHandle),
   }));
 }
 
@@ -212,6 +239,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     workspaceError,
     refreshWorkspaces,
     setBreadcrumbLabel,
+    userTimezone,
     toast,
   } = useApp();
   const reactFlow = useReactFlow<FlowCanvasNode, Edge>();
@@ -219,7 +247,9 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [workflowName, setWorkflowName] = React.useState('');
+  const [workflowName, setWorkflowName] = React.useState(() =>
+    typeof window !== 'undefined' ? window.sessionStorage.getItem(`ff_wf_name:${workflowId}`) ?? '' : '',
+  );
   const [workflowDesc, setWorkflowDesc] = React.useState<string | null>(null);
   const [workflowStatus, setWorkflowStatus] = React.useState('DRAFT');
   const [privacyMode, setPrivacyMode] = React.useState(false);
@@ -259,6 +289,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [isRunning, setIsRunning] = React.useState(false);
   const [execLogs, setExecLogs] = React.useState<Array<{ id: string; text: string }>>([]);
   const [credModalOpen, setCredModalOpen] = React.useState(false);
+  const [credModalMode, setCredModalMode] = React.useState<'run' | 'activate'>('run');
   const [credNeeds, setCredNeeds] = React.useState<RequiredCredentialNeed[]>([]);
   const [runBlockers, setRunBlockers] = React.useState<WorkflowSetupBlocker[]>([]);
   const [serverGeminiConfigured, setServerGeminiConfigured] = React.useState(false);
@@ -277,6 +308,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [repairProposal, setRepairProposal] = React.useState<RepairProposal | null>(null);
   const [repairError, setRepairError] = React.useState<string | null>(null);
 
+  const canvasWrapRef = React.useRef<HTMLDivElement | null>(null);
   const reactFlowRef = React.useRef(reactFlow);
   reactFlowRef.current = reactFlow;
   const saveSeqRef = React.useRef(0);
@@ -287,9 +319,15 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const activeWorkspaceId = activeWorkspace?.id;
 
   React.useEffect(() => {
-    document.title = workflowName ? `${workflowName} — FlowForge AI` : 'Workflow Editor — FlowForge AI';
-    if (workflowName) {
-      setBreadcrumbLabel(workflowId, workflowName);
+    const trimmed = workflowName.trim();
+    document.title = trimmed ? `${trimmed} — FlowForge AI` : 'Loading Workflow — FlowForge AI';
+    if (trimmed) {
+      setBreadcrumbLabel(workflowId, trimmed);
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(`ff_wf_name:${workflowId}`, trimmed);
+      }
+    } else {
+      setBreadcrumbLabel(workflowId, 'Workflow');
     }
     return () => {
       setBreadcrumbLabel(workflowId, null);
@@ -306,6 +344,41 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     [currentGraph],
   );
 
+  const effectiveIssues = React.useMemo<ValidationIssue[]>(() => {
+    const defaultGeminiCovered = new Set(
+      currentGraph.nodes
+        .filter((n) => n.type === 'ai_text_processor' && !n.credentialId && serverGeminiConfigured)
+        .map((n) => n.id),
+    );
+    const items = validation.issues.filter(
+      (i) => !(i.code === 'MISSING_CREDENTIAL' && i.nodeId && defaultGeminiCovered.has(i.nodeId)),
+    );
+    const seenKeys = new Set(items.map((i) => `${i.code}:${i.nodeId ?? ''}`));
+
+    for (const n of currentGraph.nodes) {
+      if (!n.credentialId) continue;
+      const attached = credentials.find((c) => c.id === n.credentialId);
+      if (attached?.healthStatus && attached.healthStatus !== 'HEALTHY') {
+        const key = `UNHEALTHY_CREDENTIAL:${n.id}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          items.push({
+            code: 'UNHEALTHY_CREDENTIAL',
+            severity: 'error',
+            nodeId: n.id,
+            message: `Node "${n.label}" uses "${attached.name}" (${attached.healthStatus}). Reconnect it before running or activating.`,
+          });
+        }
+      }
+    }
+    return items;
+  }, [validation.issues, currentGraph.nodes, serverGeminiConfigured, credentials]);
+
+  const isWorkflowReady = React.useMemo(
+    () => effectiveIssues.length === 0 && validation.executionReady,
+    [effectiveIssues.length, validation.executionReady],
+  );
+
   const selectedNode = React.useMemo(
     () => nodes.find((n) => n.selected) ?? null,
     [nodes],
@@ -319,8 +392,8 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   // Sync validation warning/error flags onto nodes without triggering history push
   React.useEffect(() => {
-    const errIds = new Set(validation.issues.filter((i) => i.severity === 'error').map((i) => i.nodeId));
-    const warnIds = new Set(validation.issues.filter((i) => i.severity === 'warning').map((i) => i.nodeId));
+    const errIds = new Set(effectiveIssues.filter((i) => i.severity === 'error').map((i) => i.nodeId));
+    const warnIds = new Set(effectiveIssues.filter((i) => i.severity === 'warning').map((i) => i.nodeId));
     setNodes((prev) => {
       let changed = false;
       const next = prev.map((n) => {
@@ -332,7 +405,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       });
       return changed ? next : prev;
     });
-  }, [validation, setNodes]);
+  }, [effectiveIssues, setNodes]);
 
   const applyGraphToCanvas = React.useCallback(
     (rawNodes: WorkflowNode[], rawEdges: WorkflowEdge[], recordHistory = true) => {
@@ -612,17 +685,42 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       if (!def) return;
 
       const id = `node_${crypto.randomUUID().slice(0, 8)}`;
-      const pos = position ?? {
-        x: 80 + (nodes.length % 4) * 280,
-        y: 100 + Math.floor(nodes.length / 4) * 140,
-      };
+      let pos = position;
+      if (!pos) {
+        const rect = canvasWrapRef.current?.getBoundingClientRect();
+        if (rect && rect.width > 120 && rect.height > 120) {
+          const offset = (nodes.length % 4) * 36;
+          const centerFlow = reactFlowRef.current.screenToFlowPosition({
+            x: rect.left + rect.width * 0.42 + offset,
+            y: rect.top + rect.height * 0.42 + offset,
+          });
+          pos = { x: Math.round(centerFlow.x), y: Math.round(centerFlow.y) };
+        } else {
+          pos = {
+            x: 80 + (nodes.length % 4) * 280,
+            y: 100 + Math.floor(nodes.length / 4) * 140,
+          };
+        }
+      }
+
+      const defaultCfg = structuredClone(def.defaultConfig) as Record<string, unknown>;
+      if (def.type === 'schedule_trigger') {
+        const resolvedTz = normalizeTimezone(
+          userTimezone ||
+            (typeof Intl !== 'undefined'
+              ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+              : 'UTC'),
+        );
+        defaultCfg.timezone = resolvedTz;
+      }
+
       const newNode: WorkflowNode = {
         id,
         type: def.type,
         category: def.category,
         label: def.name,
         position: pos,
-        config: structuredClone(def.defaultConfig),
+        config: defaultCfg,
       };
 
       const nextGraph = {
@@ -631,8 +729,13 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       };
       applyGraphToCanvas(nextGraph.nodes, nextGraph.edges, true);
       setRecentTypes((prev) => [def.type, ...prev.filter((t) => t !== def.type)].slice(0, 4));
+      if (!position) {
+        setTimeout(() => {
+          reactFlowRef.current.fitView({ padding: 0.22, minZoom: 0.65, maxZoom: 1.05, duration: 180 });
+        }, 60);
+      }
     },
-    [applyGraphToCanvas, currentGraph, nodes.length, readOnly],
+    [applyGraphToCanvas, currentGraph, nodes.length, readOnly, userTimezone],
   );
 
   const isValidConnection: IsValidConnection = React.useCallback(
@@ -676,6 +779,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         ...connection,
         id: `edge_${crypto.randomUUID().slice(0, 8)}`,
         type: 'smoothstep',
+        ...buildEdgeVisuals(connection.sourceHandle),
       };
       const nextEdges = addEdge(newEdge, edges);
       setEdges(nextEdges);
@@ -1046,7 +1150,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ graph: buildFullGraph() }),
+          body: JSON.stringify({ graph: buildFullGraph(), persistSimulation: true }),
         },
       );
       if (res.ok) {
@@ -1213,8 +1317,8 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     const seen = new Set<string>();
     const nodeById = new Map(currentGraph.nodes.map((n) => [n.id, n]));
 
-    for (const issue of validation.issues) {
-      if (issue.code === 'MISSING_CREDENTIAL') continue;
+    for (const issue of effectiveIssues) {
+      if (issue.code === 'MISSING_CREDENTIAL' || issue.code === 'UNHEALTHY_CREDENTIAL') continue;
       const node = issue.nodeId ? nodeById.get(issue.nodeId) : undefined;
       let field: string | undefined;
       let fieldLabel: string | undefined;
@@ -1239,6 +1343,21 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         field = 'url';
         fieldLabel = 'Endpoint URL';
         placeholder = 'https://api.service.com/endpoint';
+      } else if (node && node.type.startsWith('github_')) {
+        const cfg = (node.config ?? {}) as Record<string, unknown>;
+        if (!String(cfg.owner ?? '').trim()) {
+          field = 'owner';
+          fieldLabel = 'GitHub Owner';
+          placeholder = 'octocat';
+        } else if (!String(cfg.repo ?? '').trim()) {
+          field = 'repo';
+          fieldLabel = 'GitHub Repository';
+          placeholder = 'hello-world';
+        }
+      } else if (node && node.type === 'telegram_send_message' && !String((node.config as Record<string, unknown>)?.chatId ?? '').trim()) {
+        field = 'chatId';
+        fieldLabel = 'Telegram Chat ID';
+        placeholder = '123456789';
       }
 
       const dedupeKey = `${issue.code}:${issue.nodeId ?? 'graph'}:${field ?? ''}`;
@@ -1264,16 +1383,17 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     const blockers = findRunBlockers();
 
     if (needs.length > 0 || blockers.length > 0) {
+      setCredModalMode('run');
       setCredNeeds(needs);
       setRunBlockers(blockers);
       setCredModalOpen(true);
-      if (!validation.valid) {
+      if (!validation.valid || effectiveIssues.length > 0) {
         setBottomOpen(true);
       }
       return;
     }
 
-    if (!validation.valid) {
+    if (!validation.valid || !isWorkflowReady) {
       setBottomOpen(true);
       toast('Fix workflow validation errors before running.', 'error');
       return;
@@ -1347,9 +1467,29 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     }
   }
 
-  async function handleToggleActive() {
+  async function handleToggleActive(bypassBlockerModal = false) {
     if (!activeWorkspaceId || readOnly) return;
-    const action = workflowStatus === 'ACTIVE' ? 'deactivate' : 'activate';
+    const activating = workflowStatus !== 'ACTIVE';
+    const action = activating ? 'activate' : 'deactivate';
+
+    if (activating && !bypassBlockerModal) {
+      const needs = findCredentialNeeds();
+      const blockers = findRunBlockers();
+      if (needs.length > 0 || blockers.length > 0) {
+        setCredModalMode('activate');
+        setCredNeeds(needs);
+        setRunBlockers(blockers);
+        setCredModalOpen(true);
+        setBottomOpen(true);
+        toast('Resolve all workflow setup blockers before activating.', 'error');
+        return;
+      }
+    }
+
+    if (activating && saveState === 'unsaved') {
+      await persistDraft();
+    }
+
     const res = await fetch(
       `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}/${action}`,
       { method: 'POST' },
@@ -1361,7 +1501,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     }
     const body = (await res.json()) as { workflow: { status: string } };
     setWorkflowStatus(body.workflow.status);
-    toast(`Workflow ${action}d`, 'success');
+    toast(activating ? 'Workflow activated' : 'Workflow paused back to Draft', 'success');
   }
 
   if (loading) {
@@ -1403,10 +1543,11 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           </Link>
           <input
             aria-label="Workflow name"
+            title={workflowName || 'Untitled Workflow'}
             disabled={readOnly}
             value={workflowName}
             onChange={(e) => setWorkflowName(e.target.value)}
-            className="h-8 w-48 rounded border border-transparent bg-transparent px-2 text-sm font-semibold hover:border-[var(--border)] focus:border-violet-500 focus:bg-[var(--surface-elevated)] focus:outline-none disabled:opacity-70"
+            className="h-8 w-52 sm:w-72 max-w-xs truncate rounded border border-transparent bg-transparent px-2 text-sm font-semibold hover:border-[var(--border)] focus:border-violet-500 focus:bg-[var(--surface-elevated)] focus:outline-none disabled:opacity-70"
           />
           <Badge>{workflowStatus}</Badge>
           {readOnly && <Badge tone="amber">Read-only (Viewer)</Badge>}
@@ -1447,14 +1588,14 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             onClick={() => {
               setBottomOpen(true);
               toast(
-                validation.executionReady
+                isWorkflowReady
                   ? 'Workflow graph is valid and ready to run.'
-                  : `Found ${validation.issues.length} validation ${validation.issues.length === 1 ? 'issue' : 'issues'}.`,
-                validation.valid ? 'success' : 'error',
+                  : `Found ${effectiveIssues.length} workflow setup ${effectiveIssues.length === 1 ? 'issue' : 'issues'}.`,
+                isWorkflowReady ? 'success' : 'error',
               );
             }}
           >
-            {validation.valid ? (
+            {isWorkflowReady ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
             ) : (
               <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
@@ -1498,7 +1639,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             onClick={() => void handleOpenDoctor()}
           >
             <Stethoscope className="h-3.5 w-3.5 text-emerald-400" />
-            Doctor ({validation.issues.length})
+            {`Doctor (${effectiveIssues.length})`}
           </Button>
 
           <Button
@@ -1525,7 +1666,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             variant="outline"
             size="sm"
             disabled={readOnly}
-            onClick={handleToggleActive}
+            onClick={() => void handleToggleActive(false)}
           >
             {workflowStatus === 'ACTIVE' ? 'Deactivate' : 'Activate'}
           </Button>
@@ -1563,6 +1704,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
         {/* Center Canvas */}
         <div
+          ref={canvasWrapRef}
           className="relative flex-1"
           onDragOver={(e) => {
             e.preventDefault();
@@ -1655,6 +1797,10 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         {/* Right Node Inspector */}
         <NodeInspector
           node={selectedNode}
+          nodeIssues={
+            selectedNode ? effectiveIssues.filter((i) => i.nodeId === selectedNode.id) : []
+          }
+          userTimezone={userTimezone}
           collapsed={inspectorDismissed}
           onClosePanel={() => {
             setInspectorDismissed(true);
@@ -1727,7 +1873,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         >
           <div className="flex items-center gap-4">
             <span className="font-medium">
-              {`Validation (${validation.issues.length} ${validation.issues.length === 1 ? 'issue' : 'issues'})`}
+              {`Validation (${effectiveIssues.length} ${effectiveIssues.length === 1 ? 'issue' : 'issues'})`}
             </span>
             <span className="text-[var(--text-muted)]">
               {`Nodes: ${validation.stats.nodeCount} • Edges: ${validation.stats.edgeCount} • Max Depth: ${validation.stats.maxDepth}`}
@@ -1743,10 +1889,10 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 Validation Issues
               </p>
-              {validation.issues.length === 0 ? (
+              {effectiveIssues.length === 0 ? (
                 <p className="text-xs text-emerald-400">No structural or configuration issues found.</p>
               ) : (
-                validation.issues.map((issue, idx) => (
+                effectiveIssues.map((issue, idx) => (
                   <div
                     key={`${issue.code}-${idx}`}
                     className={`flex items-start gap-1.5 text-xs ${
@@ -1989,6 +2135,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           open={credModalOpen}
           onClose={() => setCredModalOpen(false)}
           workspaceId={activeWorkspaceId}
+          mode={credModalMode}
           needs={credNeeds}
           blockers={runBlockers}
           onBeforeOAuthRedirect={async () => {
@@ -2026,7 +2173,11 @@ function EditorInner({ workflowId }: { workflowId: string }) {
           onAllResolved={() => {
             setCredModalOpen(false);
             setTimeout(() => {
-              void executeWorkflowRun(false, true);
+              if (credModalMode === 'activate') {
+                void handleToggleActive(true);
+              } else {
+                void executeWorkflowRun(false, true);
+              }
             }, 150);
           }}
         />

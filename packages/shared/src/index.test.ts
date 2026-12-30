@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { OFFICIAL_TEMPLATE_SPECS, validateWorkflowGraph, WorkflowGraphSchema } from './index.js';
+import {
+  convertDailyUtcCronToLocalTime,
+  describeCronSchedule,
+  findWorkflowBlockers,
+  normalizeTimezone,
+  OFFICIAL_TEMPLATE_SPECS,
+  validateWorkflowGraph,
+  WorkflowGraphSchema,
+} from './index.js';
 
 describe('WorkflowGraphSchema', () => {
   it('validates a minimal valid workflow graph', () => {
@@ -72,5 +80,94 @@ describe('WorkflowGraphSchema', () => {
       );
       expect(graphCheck.valid).toBe(true);
     }
+  });
+
+  it('normalizes legacy timezones, formats schedules, and converts UTC daily crons', () => {
+    expect(normalizeTimezone('Asia/Calcutta')).toBe('Asia/Kolkata');
+    expect(normalizeTimezone('Invalid/Timezone', 'UTC')).toBe('UTC');
+    expect(describeCronSchedule('0 8 * * *', 'Asia/Calcutta')).toBe('Daily at 08:00 (Asia/Kolkata)');
+    expect(convertDailyUtcCronToLocalTime('0 8 * * *', 'Asia/Kolkata')).toEqual({
+      utcTime: '08:00',
+      localTime: '13:30',
+      timezone: 'Asia/Kolkata',
+    });
+  });
+
+  it('fails validation immediately when Manual Trigger sampleInputJson is malformed JSON', () => {
+    const res = validateWorkflowGraph(
+      [
+        {
+          id: 'n1',
+          type: 'manual_trigger',
+          category: 'trigger',
+          label: 'Manual Trigger',
+          position: { x: 0, y: 0 },
+          config: { sampleInputJson: '{ bad json' },
+        },
+        {
+          id: 'n2',
+          type: 'console_output',
+          category: 'output',
+          label: 'Log Output',
+          position: { x: 240, y: 0 },
+          config: {},
+        },
+      ],
+      [{ id: 'e1', source: 'n1', target: 'n2' }],
+    );
+
+    expect(res.valid).toBe(false);
+    expect(res.executionReady).toBe(false);
+  });
+
+  it('detects activation/run blockers uniformly across credentials, required config, and graph wiring', () => {
+    const blockers = findWorkflowBlockers(
+      [
+        {
+          id: 'n1',
+          type: 'schedule_trigger',
+          category: 'trigger',
+          label: 'Schedule Trigger',
+          position: { x: 0, y: 0 },
+          config: { cron: '0 8 * * *', timezone: 'Asia/Kolkata' },
+        },
+        {
+          id: 'n2',
+          type: 'github_list_issues',
+          category: 'action',
+          label: 'GitHub Issues',
+          position: { x: 240, y: 0 },
+          config: { owner: '', repo: '', state: 'open' },
+        },
+        {
+          id: 'n3',
+          type: 'google_sheets_append_rows',
+          category: 'output',
+          label: 'Sheets Append',
+          position: { x: 480, y: 0 },
+          config: { spreadsheetIdOrUrl: '', range: 'Sheet1!A:B', valuesJson: '{{input}}' },
+        },
+        {
+          id: 'n4',
+          type: 'console_output',
+          category: 'output',
+          label: 'Dangling Node',
+          position: { x: 240, y: 200 },
+          config: {},
+        },
+      ],
+      [
+        { id: 'e1', source: 'n1', target: 'n2' },
+        { id: 'e2', source: 'n2', target: 'n3' },
+      ],
+      [],
+      { allowServerGeminiKey: true },
+    );
+
+    const codes = blockers.map((b) => b.code);
+    expect(codes).toContain('DISCONNECTED_NODE');
+    expect(codes).toContain('MISSING_SPREADSHEET_ID');
+    expect(codes).toContain('MISSING_REQUIRED_CONFIG');
+    expect(codes).toContain('MISSING_CREDENTIAL');
   });
 });

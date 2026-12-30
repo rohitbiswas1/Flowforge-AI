@@ -413,6 +413,58 @@ export function validateWorkflowGraph(
       }
     }
 
+    if (node.type === 'http_request') {
+      if (!String(cfgObj.url ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" needs a target HTTP URL ("url").`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    if (
+      node.type === 'github_list_issues' ||
+      node.type === 'github_list_commits' ||
+      node.type === 'github_list_pull_requests' ||
+      node.type === 'github_get_repository' ||
+      node.type === 'github_get_pull_request' ||
+      node.type === 'github_create_issue'
+    ) {
+      if (!String(cfgObj.owner ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" needs a GitHub repository owner ("owner").`,
+          nodeId: node.id,
+        });
+      }
+      if (!String(cfgObj.repo ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" needs a GitHub repository name ("repo").`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    if (
+      node.type === 'telegram_send_message' ||
+      node.type === 'telegram_send_photo' ||
+      node.type === 'telegram_get_chat'
+    ) {
+      if (!String(cfgObj.chatId ?? '').trim()) {
+        issues.push({
+          severity: 'warning',
+          code: 'MISSING_REQUIRED_CONFIG',
+          message: `Node "${node.label}" needs a Telegram Chat ID ("chatId").`,
+          nodeId: node.id,
+        });
+      }
+    }
+
     for (const [cfgKey, cfgVal] of Object.entries(cfgObj)) {
       if (typeof cfgVal === 'string') {
         const trimmedVal = cfgVal.trim();
@@ -535,7 +587,13 @@ export function validateWorkflowGraph(
         }
       }
 
-      if (upstreamSchema && mappingsText.trim()) {
+      const hasDynamicUpstream = upstreamNodes.some(
+        (up) =>
+          up.type === 'http_request' ||
+          up.type === 'json_parser' ||
+          up.type === 'webhook_trigger',
+      );
+      if (!hasDynamicUpstream && upstreamSchema && mappingsText.trim()) {
         try {
           const parsedMappings = JSON.parse(mappingsText) as Record<string, unknown>;
           if (parsedMappings && typeof parsedMappings === 'object' && !Array.isArray(parsedMappings)) {
@@ -671,11 +729,13 @@ export function validateWorkflowGraph(
       const bangIdx = rangeStr.indexOf('!');
       if (bangIdx > 0) {
         const tabPart = rangeStr.slice(0, bangIdx).trim();
-        if (/\s/.test(tabPart) && !(tabPart.startsWith("'") && tabPart.endsWith("'"))) {
+        const cellPart = rangeStr.slice(bangIdx + 1).trim();
+        const validCellRef = /^[A-Z]{1,3}\d*(:[A-Z]{1,3}\d*)?$/i.test(cellPart);
+        if (validCellRef && /\s/.test(tabPart) && !(tabPart.startsWith("'") && tabPart.endsWith("'"))) {
           issues.push({
             severity: 'warning',
             code: 'UNQUOTED_SHEET_RANGE',
-            message: `Node "${node.label}" range "${rangeStr}" contains spaces and must be quoted as '${tabPart}'!${rangeStr.slice(bangIdx + 1)}.`,
+            message: `Node "${node.label}" range "${rangeStr}" contains spaces and must be quoted as '${tabPart}'!${cellPart}.`,
             nodeId: node.id,
           });
         }
@@ -758,7 +818,16 @@ export function validateWorkflowGraph(
   }
 
   const hasErrors = issues.some((i) => i.severity === 'error');
-  const executionReady = !hasErrors && nodes.length > 0 && triggers.length > 0;
+  const BLOCKING_GRAPH_CODES = new Set([
+    'MISSING_TRIGGER',
+    'DISCONNECTED_NODE',
+    'UNREACHABLE_NODE',
+    'MISSING_SPREADSHEET_ID',
+    'MISSING_REQUIRED_CONFIG',
+    'PLACEHOLDER_VALUE',
+  ]);
+  const hasBlockingWarning = issues.some((i) => BLOCKING_GRAPH_CODES.has(i.code));
+  const executionReady = !hasErrors && !hasBlockingWarning && nodes.length > 0 && triggers.length > 0;
 
   return {
     valid: !hasErrors,
@@ -771,4 +840,137 @@ export function validateWorkflowGraph(
       maxDepth,
     },
   };
+}
+
+export interface WorkflowBlocker {
+  nodeId?: string;
+  nodeLabel: string;
+  category: 'credential' | 'config' | 'graph';
+  code: string;
+  field?: string;
+  message: string;
+  provider?: string;
+}
+
+export function findWorkflowBlockers(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[],
+  credentials: Array<{
+    id: string;
+    provider: string;
+    healthStatus?: string;
+    lastError?: string | null;
+  }> = [],
+  options: { allowServerGeminiKey?: boolean } = {},
+): WorkflowBlocker[] {
+  const blockers: WorkflowBlocker[] = [];
+  const seen = new Set<string>();
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const credMap = new Map(credentials.map((c) => [c.id, c]));
+
+  const pushBlocker = (b: WorkflowBlocker) => {
+    const key = `${b.code}:${b.nodeId ?? 'graph'}:${b.field ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    blockers.push(b);
+  };
+
+  if (nodes.length === 0) {
+    pushBlocker({
+      nodeLabel: 'Workflow',
+      category: 'graph',
+      code: 'EMPTY_WORKFLOW',
+      message: 'Add at least a Trigger and Action step before activating or running.',
+    });
+    return blockers;
+  }
+
+  const validation = validateWorkflowGraph(nodes, edges);
+  const blockerCodes = new Set([
+    'MISSING_TRIGGER',
+    'DISCONNECTED_NODE',
+    'UNREACHABLE_NODE',
+    'MISSING_SPREADSHEET_ID',
+    'MISSING_REQUIRED_CONFIG',
+    'PLACEHOLDER_VALUE',
+  ]);
+
+  for (const issue of validation.issues) {
+    if (issue.code === 'MISSING_CREDENTIAL') continue;
+    if (issue.severity === 'error' || blockerCodes.has(issue.code)) {
+      const node = issue.nodeId ? nodeMap.get(issue.nodeId) : undefined;
+      pushBlocker({
+        nodeId: issue.nodeId,
+        nodeLabel: node?.label ?? 'Workflow Graph',
+        category: issue.severity === 'error' && !node ? 'graph' : 'config',
+        code: issue.code,
+        message: issue.message,
+      });
+    }
+  }
+
+  for (const node of nodes) {
+    const def = getNodeDefinition(node.type);
+    const cfg = (node.config ?? {}) as Record<string, unknown>;
+
+    if (node.type === 'http_request') {
+      const urlVal = String(cfg.url ?? '').trim();
+      if (/\b(?:api\.)?example\.(?:com|org|net)\b/i.test(urlVal)) {
+        pushBlocker({
+          nodeId: node.id,
+          nodeLabel: node.label,
+          category: 'config',
+          code: 'PLACEHOLDER_VALUE',
+          field: 'url',
+          message: `Node "${node.label}" uses placeholder URL "${urlVal}". Replace it with a real endpoint URL.`,
+        });
+      }
+    }
+
+    if (def?.requiresCredential && def.credentialProvider) {
+      const attached = node.credentialId ? credMap.get(node.credentialId) : undefined;
+      if (!node.credentialId) {
+        if (
+          node.type === 'ai_text_processor' &&
+          (options.allowServerGeminiKey ||
+            credentials.some(
+              (c) =>
+                c.provider === 'gemini' && (!c.healthStatus || c.healthStatus === 'HEALTHY'),
+            ))
+        ) {
+          continue;
+        }
+        pushBlocker({
+          nodeId: node.id,
+          nodeLabel: node.label,
+          category: 'credential',
+          code: 'MISSING_CREDENTIAL',
+          provider: def.credentialProvider,
+          message: `Node "${node.label}" requires a connected ${def.credentialProvider.replace('_', ' ')} account.`,
+        });
+      } else if (!attached) {
+        pushBlocker({
+          nodeId: node.id,
+          nodeLabel: node.label,
+          category: 'credential',
+          code: 'CREDENTIAL_NOT_FOUND',
+          provider: def.credentialProvider,
+          message: `Credential selected on "${node.label}" no longer exists in this workspace.`,
+        });
+      } else if (attached.healthStatus && attached.healthStatus !== 'HEALTHY') {
+        pushBlocker({
+          nodeId: node.id,
+          nodeLabel: node.label,
+          category: 'credential',
+          code: 'CREDENTIAL_UNHEALTHY',
+          provider: def.credentialProvider,
+          message:
+            attached.lastError ||
+            `Credential on "${node.label}" is ${attached.healthStatus.toLowerCase()}. Please reconnect it.`,
+        });
+      }
+    }
+  }
+
+  return blockers;
 }

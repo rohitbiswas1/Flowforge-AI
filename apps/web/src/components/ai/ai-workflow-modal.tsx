@@ -1,15 +1,17 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Loader2,
   RefreshCw,
   Sparkles,
   Wand2,
 } from 'lucide-react';
-import { detectPromptLanguage, type WorkflowGraph } from '@flowforge/shared';
+import { detectPromptLanguage, normalizeTimezone, type WorkflowGraph } from '@flowforge/shared';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -93,9 +95,10 @@ export function AiWorkflowModal({
   onClose: () => void;
   mode: 'generate' | 'edit';
   currentGraph?: WorkflowGraph;
-  onApply: (proposal: AiProposal, promptText: string) => Promise<void> | void;
+  onApply: (proposal: AiProposal, promptText: string) => Promise<{ workflowId?: string } | void> | void;
 }) {
-  const { activeWorkspace, toast } = useApp();
+  const router = useRouter();
+  const { activeWorkspace, userTimezone, toast } = useApp();
   const [prompt, setPrompt] = React.useState('');
   const [model, setModel] = React.useState('gemini-3.5-flash-lite');
   const [credentialId, setCredentialId] = React.useState('');
@@ -105,6 +108,7 @@ export function AiWorkflowModal({
   const [applying, setApplying] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [proposal, setProposal] = React.useState<AiProposal | null>(null);
+  const [savedWorkflowId, setSavedWorkflowId] = React.useState<string | null>(null);
   const inFlightRef = React.useRef(false);
 
   const detectedLang = React.useMemo(() => detectPromptLanguage(prompt), [prompt]);
@@ -123,6 +127,13 @@ export function AiWorkflowModal({
       .catch(() => {});
   }, [open, activeWorkspace]);
 
+  function handleClose() {
+    setProposal(null);
+    setSavedWorkflowId(null);
+    setError(null);
+    onClose();
+  }
+
   async function handleGenerate(e?: React.FormEvent) {
     e?.preventDefault();
     if (inFlightRef.current || generating || applying) return;
@@ -138,10 +149,11 @@ export function AiWorkflowModal({
           ? `/api/backend/workspaces/${activeWorkspace.id}/ai/edit`
           : `/api/backend/workspaces/${activeWorkspace.id}/ai/generate`;
 
-      const timezone =
+      const browserTz =
         typeof Intl !== 'undefined'
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
           : 'UTC';
+      const timezone = normalizeTimezone(userTimezone || browserTz);
 
       const payload =
         mode === 'edit'
@@ -179,11 +191,10 @@ export function AiWorkflowModal({
       }
 
       if (mode === 'generate') {
-        setStatusStage('Saving draft & opening editor…');
-        await onApply(body.proposal, prompt.trim());
-        setProposal(null);
-        setPrompt('');
-        onClose();
+        setStatusStage('Saving draft workflow…');
+        const applyResult = await onApply(body.proposal, prompt.trim());
+        setProposal(body.proposal);
+        setSavedWorkflowId(applyResult && 'workflowId' in applyResult ? applyResult.workflowId ?? null : null);
         return;
       }
 
@@ -201,13 +212,18 @@ export function AiWorkflowModal({
   }
 
   async function handleApproveAndApply() {
+    if (savedWorkflowId) {
+      const targetId = savedWorkflowId;
+      handleClose();
+      router.push(`/workflows/${targetId}/editor`);
+      return;
+    }
     if (!proposal) return;
     setApplying(true);
     try {
       await onApply(proposal, prompt.trim());
-      setProposal(null);
+      handleClose();
       setPrompt('');
-      onClose();
     } catch (err) {
       toast((err as Error)?.message || 'Failed to apply workflow proposal', 'error');
     } finally {
@@ -218,7 +234,7 @@ export function AiWorkflowModal({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={mode === 'edit' ? 'Edit Workflow with AI' : 'Generate Workflow with AI'}
       description={
         mode === 'edit'
@@ -355,8 +371,8 @@ export function AiWorkflowModal({
           )}
 
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" disabled={generating || applying} onClick={onClose}>
-              Cancel
+            <Button variant="ghost" size="sm" disabled={generating || applying} onClick={handleClose}>
+              {savedWorkflowId ? 'Done' : 'Cancel'}
             </Button>
             <Button type="submit" size="sm" disabled={generating || applying || prompt.trim().length < 3}>
               {generating ? (
@@ -376,9 +392,14 @@ export function AiWorkflowModal({
           </div>
         </form>
 
-        {/* Proposal Preview */}
+        {/* Proposal Preview & Feedback */}
         {proposal && (
           <div className="space-y-3 border-t border-[var(--border)] pt-3">
+            {savedWorkflowId && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <span>Draft saved to workspace. Adjust the prompt above and click Regenerate, or open it in the editor.</span>
+              </div>
+            )}
             {proposal.selfHealing?.healed && (
               <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -389,8 +410,7 @@ export function AiWorkflowModal({
               <div>
                 <p className="text-xs font-semibold">{proposal.graph.name}</p>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  {proposal.graph.nodes.length} nodes • {proposal.graph.edges.length} connections •{' '}
-                  {proposal.meta.model} ({proposal.meta.latencyMs}ms)
+                  {`${proposal.graph.nodes.length} nodes • ${proposal.graph.edges.length} connections • ${proposal.meta.model} (${proposal.meta.latencyMs}ms)`}
                 </p>
               </div>
               <Badge tone="emerald">
@@ -402,6 +422,15 @@ export function AiWorkflowModal({
               <p className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2.5 text-xs leading-relaxed">
                 {proposal.explanation}
               </p>
+            )}
+
+            {proposal.clarificationQuestions.length > 0 && (
+              <div className="space-y-1 rounded-md border border-violet-500/30 bg-violet-500/10 p-2.5 text-[11px] text-violet-200">
+                <p className="font-medium text-violet-300">Optional Setup Questions</p>
+                {proposal.clarificationQuestions.map((q, idx) => (
+                  <p key={`q-${idx}`}>{`• ${q}`}</p>
+                ))}
+              </div>
             )}
 
             {proposal.diff && (
@@ -462,14 +491,29 @@ export function AiWorkflowModal({
               <span className="text-[10px] text-[var(--text-muted)]">
                 Remains a draft until reviewed &amp; activated.
               </span>
-              <Button size="sm" disabled={applying} onClick={handleApproveAndApply}>
-                <Wand2 className="h-3.5 w-3.5" />
-                {applying
-                  ? 'Applying...'
-                  : mode === 'edit'
-                    ? 'Apply to Canvas'
-                    : 'Create Draft & Open'}
-              </Button>
+              <div className="flex items-center gap-2">
+                {savedWorkflowId && (
+                  <Button size="sm" variant="ghost" onClick={handleClose}>
+                    Stay here
+                  </Button>
+                )}
+                <Button size="sm" disabled={applying} onClick={handleApproveAndApply}>
+                  {savedWorkflowId ? (
+                    <>
+                      Open in Editor <ArrowRight className="h-3.5 w-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="h-3.5 w-3.5" />
+                      {applying
+                        ? 'Applying...'
+                        : mode === 'edit'
+                          ? 'Apply to Canvas'
+                          : 'Create Draft & Open'}
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
           </div>
         )}

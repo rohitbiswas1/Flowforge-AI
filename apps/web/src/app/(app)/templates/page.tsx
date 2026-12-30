@@ -2,15 +2,22 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { LayoutTemplate, Plus, Search } from 'lucide-react';
-import { TEMPLATE_CATEGORIES } from '@flowforge/shared';
+import { Eye, LayoutTemplate, Plus, Search } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
 import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
 import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
+
+interface TemplateNodeSummary {
+  id: string;
+  label?: string;
+  type: string;
+  category?: string;
+}
 
 interface TemplateRecord {
   id: string;
@@ -20,17 +27,22 @@ interface TemplateRecord {
   category: string;
   requiredIntegrations: string[];
   unimplementedNodes: string[];
+  graphJson?: {
+    nodes?: TemplateNodeSummary[];
+    edges?: Array<{ source: string; target: string }>;
+  };
 }
 
 export default function TemplatesPage() {
   const router = useRouter();
   const { activeWorkspace, toast } = useApp();
-  const [templates, setTemplates] = React.useState<TemplateRecord[]>([]);
+  const [allTemplates, setAllTemplates] = React.useState<TemplateRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [category, setCategory] = React.useState('All');
   const [search, setSearch] = React.useState('');
   const [highlightSlug, setHighlightSlug] = React.useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = React.useState<TemplateRecord | null>(null);
 
   React.useEffect(() => {
     document.title = 'Templates — FlowForge AI';
@@ -45,12 +57,8 @@ export default function TemplatesPage() {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (category !== 'All') params.set('category', category);
-      if (search.trim()) params.set('search', search.trim());
-
       const res = await fetchWithTimeout(
-        `/api/backend/templates?${params.toString()}`,
+        '/api/backend/templates',
         { cache: 'no-store' },
         12000,
       );
@@ -59,13 +67,43 @@ export default function TemplatesPage() {
         return;
       }
       const d = (await res.json()) as { templates: TemplateRecord[] };
-      setTemplates(d.templates);
+      setAllTemplates(d.templates);
     } catch (err) {
       setError((err as Error)?.message || 'Unable to load templates.');
     } finally {
       setLoading(false);
     }
-  }, [category, search]);
+  }, []);
+
+  const availableCategories = React.useMemo(() => {
+    const cats = new Set<string>();
+    for (const tpl of allTemplates) {
+      if (tpl.category) cats.add(tpl.category);
+    }
+    return ['All', ...Array.from(cats)];
+  }, [allTemplates]);
+
+  const templates = React.useMemo(() => {
+    const terms = search
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return allTemplates.filter((tpl) => {
+      if (category !== 'All' && tpl.category !== category) return false;
+      if (terms.length === 0) return true;
+      const haystack = [
+        tpl.title,
+        tpl.description,
+        tpl.category,
+        ...tpl.requiredIntegrations,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }, [allTemplates, category, search]);
 
   React.useEffect(() => {
     if (!highlightSlug || templates.length === 0) return;
@@ -90,6 +128,7 @@ export default function TemplatesPage() {
       return;
     }
     const body = (await res.json()) as { workflow: { id: string } };
+    setPreviewTarget(null);
     toast('Draft workflow created from template', 'success');
     router.push(`/workflows/${body.workflow.id}/editor`);
   }
@@ -117,7 +156,7 @@ export default function TemplatesPage() {
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {['All', ...TEMPLATE_CATEGORIES].map((cat) => (
+          {availableCategories.map((cat) => (
             <button
               key={cat}
               type="button"
@@ -179,21 +218,74 @@ export default function TemplatesPage() {
                     {tpl.description}
                   </p>
                 </div>
-                <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-3">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
                   <span className="text-[11px] text-[var(--text-muted)]">
                     {tpl.requiredIntegrations.length > 0
                       ? `Requires: ${tpl.requiredIntegrations.join(', ')}`
                       : 'Requires: None'}
                   </span>
-                  <Button size="sm" onClick={() => handleUseTemplate(tpl.id)}>
-                    <Plus className="h-3.5 w-3.5" /> Use template
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="outline" onClick={() => setPreviewTarget(tpl)}>
+                      <Eye className="h-3.5 w-3.5" /> Preview
+                    </Button>
+                    <Button size="sm" onClick={() => handleUseTemplate(tpl.id)}>
+                      <Plus className="h-3.5 w-3.5" /> Use template
+                    </Button>
+                  </div>
                 </div>
               </Card>
             );
           })}
         </div>
       )}
+
+      <Dialog
+        open={Boolean(previewTarget)}
+        onClose={() => setPreviewTarget(null)}
+        title={previewTarget?.title ?? 'Template Preview'}
+        description={previewTarget?.description ?? ''}
+      >
+        {previewTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="violet">{previewTarget.category}</Badge>
+              <span className="text-[var(--text-muted)]">
+                {previewTarget.requiredIntegrations.length > 0
+                  ? `Credentials needed: ${previewTarget.requiredIntegrations.join(', ')}`
+                  : 'No external credentials required'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                Workflow Steps ({previewTarget.graphJson?.nodes?.length ?? 0})
+              </p>
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                {(previewTarget.graphJson?.nodes ?? []).map((node, index) => (
+                  <div
+                    key={node.id}
+                    className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2"
+                  >
+                    <span className="font-medium">
+                      {`${index + 1}. ${node.label || node.type}`}
+                    </span>
+                    <Badge>{node.type}</Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button variant="ghost" size="sm" onClick={() => setPreviewTarget(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={() => void handleUseTemplate(previewTarget.id)}>
+                <Plus className="h-3.5 w-3.5" /> Use template &amp; open editor
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

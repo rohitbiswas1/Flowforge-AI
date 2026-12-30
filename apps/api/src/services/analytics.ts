@@ -71,10 +71,22 @@ function getProviderFromNodeType(nodeType: string): string | null {
 
 export async function computeWorkspaceAnalytics(
   workspaceId: string,
+  filters: { days?: number; workflowId?: string } = {},
 ): Promise<WorkspaceAnalyticsReport> {
+  const sinceDate =
+    typeof filters.days === 'number' && filters.days > 0
+      ? new Date(Date.now() - filters.days * 24 * 60 * 60 * 1000)
+      : undefined;
+
+  const execWhere = {
+    workspaceId,
+    ...(filters.workflowId ? { workflowId: filters.workflowId } : {}),
+    ...(sinceDate ? { startedAt: { gte: sinceDate } } : {}),
+  };
+
   const [executions, simulationExecutions, nodeExecs, aiAuditLogs] = await Promise.all([
     prisma.execution.findMany({
-      where: { workspaceId, isSimulation: false },
+      where: { ...execWhere, isSimulation: false },
       orderBy: { startedAt: 'desc' },
       take: 500,
       select: {
@@ -84,9 +96,9 @@ export async function computeWorkspaceAnalytics(
         startedAt: true,
       },
     }),
-    prisma.execution.count({ where: { workspaceId, isSimulation: true } }),
+    prisma.execution.count({ where: { ...execWhere, isSimulation: true } }),
     prisma.nodeExecution.findMany({
-      where: { execution: { workspaceId, isSimulation: false } },
+      where: { execution: { ...execWhere, isSimulation: false } },
       orderBy: { startedAt: 'desc' },
       take: 2000,
       select: {
@@ -102,6 +114,7 @@ export async function computeWorkspaceAnalytics(
       where: {
         workspaceId,
         action: { in: ['ai.workflow.generate', 'ai.workflow.edit', 'ai.workflow.repair_proposed'] },
+        ...(sinceDate ? { createdAt: { gte: sinceDate } } : {}),
       },
       orderBy: { createdAt: 'desc' },
       take: 200,

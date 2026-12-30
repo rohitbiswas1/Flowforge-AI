@@ -204,7 +204,7 @@ export default function WorkflowsPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Workflows</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Create, organize, and version workflows in {activeWorkspace?.name ?? 'your workspace'}.
+            {`Create, organize, and version workflows in ${activeWorkspace?.name ?? 'your workspace'}.`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -239,7 +239,6 @@ export default function WorkflowsPage() {
             <option value="ALL">All statuses</option>
             <option value="DRAFT">Draft</option>
             <option value="ACTIVE">Active</option>
-            <option value="INACTIVE">Inactive</option>
             <option value="ARCHIVED">Archived</option>
           </select>
 
@@ -283,11 +282,21 @@ export default function WorkflowsPage() {
       />
 
       {loading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Skeleton className="h-36 w-full" />
-          <Skeleton className="h-36 w-full" />
-          <Skeleton className="h-36 w-full" />
-        </div>
+        viewMode === 'list' ? (
+          <Card className="divide-y divide-[var(--border)]">
+            <div className="p-4">
+              <Skeleton className="h-10 w-full" />
+            </div>
+            <div className="p-4">
+              <Skeleton className="h-10 w-full" />
+            </div>
+          </Card>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Skeleton className="h-36 w-full" />
+            <Skeleton className="h-36 w-full" />
+          </div>
+        )
       ) : workspaceError || error ? (
         <ErrorRetryState
           title="Could not load workflows"
@@ -338,6 +347,7 @@ export default function WorkflowsPage() {
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label="Rename or edit workflow"
                     title="Rename / Edit"
                     onClick={() => {
                       setEditTarget(wf);
@@ -350,6 +360,7 @@ export default function WorkflowsPage() {
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label="Duplicate workflow"
                     title="Duplicate"
                     onClick={() => handleDuplicate(wf)}
                   >
@@ -358,6 +369,7 @@ export default function WorkflowsPage() {
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label={wf.status === 'ARCHIVED' ? 'Restore workflow' : 'Archive workflow'}
                     title={wf.status === 'ARCHIVED' ? 'Restore' : 'Archive'}
                     onClick={() => handleArchive(wf)}
                   >
@@ -366,6 +378,7 @@ export default function WorkflowsPage() {
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label="Delete workflow"
                     title="Delete"
                     onClick={() => setDeleteTarget(wf)}
                   >
@@ -388,7 +401,7 @@ export default function WorkflowsPage() {
                   {wf.name}
                 </Link>
                 <p className="truncate text-xs text-[var(--text-muted)]">
-                  {wf.description || 'No description'}
+                  {`${wf.description || 'No description'} • v${wf._count.versions} • Updated ${new Date(wf.updatedAt).toLocaleDateString()}`}
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -397,6 +410,8 @@ export default function WorkflowsPage() {
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label="Rename or edit workflow"
+                    title="Rename / Edit"
                     onClick={() => {
                       setEditTarget(wf);
                       setEditName(wf.name);
@@ -405,13 +420,31 @@ export default function WorkflowsPage() {
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="icon" onClick={() => handleDuplicate(wf)}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Duplicate workflow"
+                    title="Duplicate"
+                    onClick={() => handleDuplicate(wf)}
+                  >
                     <Copy className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="icon" onClick={() => handleArchive(wf)}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={wf.status === 'ARCHIVED' ? 'Restore workflow' : 'Archive workflow'}
+                    title={wf.status === 'ARCHIVED' ? 'Restore' : 'Archive'}
+                    onClick={() => handleArchive(wf)}
+                  >
                     <Archive className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(wf)}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Delete workflow"
+                    title="Delete"
+                    onClick={() => setDeleteTarget(wf)}
+                  >
                     <Trash2 className="h-3.5 w-3.5 text-rose-400" />
                   </Button>
                 </div>
@@ -513,8 +546,9 @@ export default function WorkflowsPage() {
           }
           const body = (await res.json()) as { workflow: { id: string } };
           toast('AI workflow saved as draft', 'success');
+          await loadWorkflows();
           router.refresh();
-          router.push(`/workflows/${body.workflow.id}/editor`);
+          return { workflowId: body.workflow.id };
         }}
       />
     </div>

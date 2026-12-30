@@ -1,10 +1,11 @@
 import { CronExpressionParser } from 'cron-parser';
 import { prisma } from '@flowforge/database';
-import type { WorkflowNode } from '@flowforge/shared';
+import { normalizeTimezone, type WorkflowNode } from '@flowforge/shared';
 import { getExecutionQueue } from './execution-queue.js';
 
 export function computeNextRunAt(cronExpression: string, timezone = 'UTC'): Date {
-  const interval = CronExpressionParser.parse(cronExpression, { tz: timezone });
+  const safeTz = normalizeTimezone(timezone, 'UTC');
+  const interval = CronExpressionParser.parse(cronExpression, { tz: safeTz });
   return interval.next().toDate();
 }
 
@@ -36,7 +37,10 @@ export async function syncWorkflowSchedules(
 
   for (const node of scheduleNodes) {
     const cron = String((node.config as Record<string, unknown>)?.cron ?? '0 8 * * *');
-    const timezone = String((node.config as Record<string, unknown>)?.timezone ?? 'UTC');
+    const timezone = normalizeTimezone(
+      String((node.config as Record<string, unknown>)?.timezone ?? 'UTC'),
+      'UTC',
+    );
     const nextRunAt = computeNextRunAt(cron, timezone);
 
     const created = await prisma.schedule.create({

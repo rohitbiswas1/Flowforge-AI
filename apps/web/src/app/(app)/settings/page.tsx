@@ -1,7 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { Trash2, UserPlus } from 'lucide-react';
+import { signOut } from 'next-auth/react';
+import { AlertTriangle, LogOut, Trash2, UserPlus } from 'lucide-react';
+import { normalizeTimezone } from '@flowforge/shared';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,7 +19,7 @@ interface Member {
 }
 
 export default function SettingsPage() {
-  const { theme, toggleTheme, activeWorkspace, refreshWorkspaces, toast } = useApp();
+  const { theme, toggleTheme, activeWorkspace, refreshWorkspaces, setUserTimezone, toast } = useApp();
 
   const [name, setName] = React.useState('');
   const [timezone, setTimezone] = React.useState('UTC');
@@ -26,17 +28,24 @@ export default function SettingsPage() {
   const [inviteEmail, setInviteEmail] = React.useState('');
   const [inviteRole, setInviteRole] = React.useState<'ADMIN' | 'EDITOR' | 'VIEWER'>('EDITOR');
   const [deleteWsOpen, setDeleteWsOpen] = React.useState(false);
+  const [leaveWsOpen, setLeaveWsOpen] = React.useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = React.useState(false);
+  const [deleteAccountConfirm, setDeleteAccountConfirm] = React.useState('');
+  const [deleteAccountPassword, setDeleteAccountPassword] = React.useState('');
+  const [deletingAccount, setDeletingAccount] = React.useState(false);
 
   React.useEffect(() => {
     document.title = 'Settings — FlowForge AI';
-    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const browserTz = normalizeTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     setTimezone(browserTz);
 
     fetch('/api/backend/auth/me', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { user?: { name?: string; timezone?: string } } | null) => {
         if (d?.user?.name) setName(d.user.name);
-        if (d?.user?.timezone && d.user.timezone !== 'UTC') setTimezone(d.user.timezone);
+        if (d?.user?.timezone && d.user.timezone !== 'UTC') {
+          setTimezone(normalizeTimezone(d.user.timezone));
+        }
       })
       .catch(() => {});
   }, []);
@@ -52,12 +61,15 @@ export default function SettingsPage() {
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
+    const normalizedTz = normalizeTimezone(timezone.trim() || 'UTC');
     const res = await fetch('/api/backend/auth/me', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name.trim(), timezone }),
+      body: JSON.stringify({ name: name.trim(), timezone: normalizedTz }),
     });
     if (res.ok) {
+      setTimezone(normalizedTz);
+      setUserTimezone(normalizedTz);
       toast('Profile preferences saved', 'success');
     } else {
       toast('Failed to save profile', 'error');
@@ -113,6 +125,50 @@ export default function SettingsPage() {
     setDeleteWsOpen(false);
     await refreshWorkspaces();
     toast('Workspace deleted', 'success');
+  }
+
+  async function leaveWorkspace() {
+    if (!activeWorkspace) return;
+    const res = await fetch(`/api/backend/workspaces/${activeWorkspace.id}/leave`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const err = (await res.json()) as { error?: { message?: string } };
+      toast(err.error?.message ?? 'Cannot leave workspace', 'error');
+      setLeaveWsOpen(false);
+      return;
+    }
+    setLeaveWsOpen(false);
+    await refreshWorkspaces();
+    toast('Left workspace', 'success');
+  }
+
+  async function deleteAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (deleteAccountConfirm.trim() !== 'DELETE') {
+      toast('Type DELETE to confirm permanent account deletion.', 'error');
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      const res = await fetch('/api/backend/auth/me', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmation: 'DELETE',
+          ...(deleteAccountPassword ? { password: deleteAccountPassword } : {}),
+        }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        toast(err.error?.message ?? 'Failed to delete account', 'error');
+        return;
+      }
+      toast('Your account has been permanently deleted.', 'default');
+      await signOut({ callbackUrl: '/' });
+    } finally {
+      setDeletingAccount(false);
+    }
   }
 
   return (
@@ -232,6 +288,72 @@ export default function SettingsPage() {
         </Card>
       )}
 
+      {/* Danger Zone */}
+      <Card className="space-y-4 border-rose-500/30 p-5">
+        <div className="flex items-center gap-2 text-rose-400">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <h2 className="text-sm font-semibold">Danger Zone</h2>
+        </div>
+
+        <div className="space-y-3 text-xs">
+          {activeWorkspace && !activeWorkspace.isPersonal && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
+              <div>
+                <p className="font-medium text-[var(--text)]">Leave Workspace</p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {`Remove yourself from "${activeWorkspace.name}". Personal workspaces cannot be left.`}
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setLeaveWsOpen(true)}>
+                <LogOut className="h-3.5 w-3.5" /> Leave workspace
+              </Button>
+            </div>
+          )}
+
+          {activeWorkspace && !activeWorkspace.isPersonal && activeWorkspace.role === 'OWNER' && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-rose-500/20 bg-rose-500/5 p-3">
+              <div>
+                <p className="font-medium text-[var(--text)]">Delete Workspace</p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {`Permanently delete "${activeWorkspace.name}", its workflows, and credentials.`}
+                </p>
+              </div>
+              <Button variant="danger" size="sm" onClick={() => setDeleteWsOpen(true)}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete workspace
+              </Button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-rose-500/30 bg-rose-500/10 p-3">
+            <div>
+              <p className="font-medium text-rose-200">Delete Account</p>
+              <p className="text-[11px] text-rose-300/80">
+                Permanently delete your account, personal workspace, credentials, and execution history.
+              </p>
+            </div>
+            <Button variant="danger" size="sm" onClick={() => setDeleteAccountOpen(true)}>
+              <Trash2 className="h-3.5 w-3.5" /> Delete account
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      <Dialog
+        open={leaveWsOpen}
+        onClose={() => setLeaveWsOpen(false)}
+        title="Leave Workspace"
+        description={`Remove your membership from "${activeWorkspace?.name}"? You will lose access to its workflows and credentials.`}
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setLeaveWsOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={leaveWorkspace}>
+            Leave workspace
+          </Button>
+        </div>
+      </Dialog>
+
       <Dialog
         open={deleteWsOpen}
         onClose={() => setDeleteWsOpen(false)}
@@ -246,6 +368,43 @@ export default function SettingsPage() {
             Confirm delete
           </Button>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={deleteAccountOpen}
+        onClose={() => setDeleteAccountOpen(false)}
+        title="Delete Your Account Permanently"
+        description="This action cannot be undone. Owned workspaces without other owners and all personal workflows will be deleted."
+      >
+        <form onSubmit={deleteAccount} className="space-y-4">
+          <Input
+            label="Type DELETE to confirm"
+            value={deleteAccountConfirm}
+            onChange={(e) => setDeleteAccountConfirm(e.target.value)}
+            placeholder="DELETE"
+            required
+          />
+          <Input
+            label="Account Password (if you signed up with email/password)"
+            type="password"
+            autoComplete="current-password"
+            value={deleteAccountPassword}
+            onChange={(e) => setDeleteAccountPassword(e.target.value)}
+            placeholder="Leave blank for OAuth-only accounts"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" type="button" onClick={() => setDeleteAccountOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              type="submit"
+              disabled={deletingAccount || deleteAccountConfirm.trim() !== 'DELETE'}
+            >
+              {deletingAccount ? 'Deleting...' : 'Permanently delete account'}
+            </Button>
+          </div>
+        </form>
       </Dialog>
     </div>
   );

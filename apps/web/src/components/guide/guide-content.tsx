@@ -119,6 +119,7 @@ const COPY: Record<
         prompts: [
           'Every morning, fetch open GitHub issues from owner/repo and save title, state, created_at, and html_url to a Google Sheet tab named GitHub Issues.',
           'Fetch data from my API URL, summarize top highlights with Gemini, and create a Gmail draft.',
+          'প্রতিদিন সকালে GitHub issues এনে Google Sheet এ রাখো (Bengali & Hindi prompts also work — add optional repo/Sheet ID in the editor if prompted).',
         ],
       },
       credentials: {
@@ -138,8 +139,8 @@ const COPY: Record<
           },
           {
             name: 'GitHub',
-            how: 'Connect via GitHub OAuth or paste a Personal Access Token from github.com/settings/tokens.',
-            why: 'Allows reading repository issues, commits, or pull requests you have access to.',
+            how: 'Open Credentials → Add Credential → GitHub and paste a Personal Access Token from github.com/settings/tokens.',
+            why: 'Uses one clean token flow so Workflows can read repository issues, commits, or pull requests you grant access to.',
           },
           {
             name: 'Gemini API Key (Optional)',
@@ -242,8 +243,8 @@ const COPY: Record<
         intro: 'अकाउंट बनाते ही आपका निजी वर्कस्पेस बनता है। आपके सभी डेटा और क्रेडेंशियल केवल आपके वर्कस्पेस में सुरक्षित रहते हैं।',
         bullets: [
           'Workflows में जाएं और "Generate with AI" चुनें।',
-          'सरल भाषा में लिखें कि आप क्या ऑटोमेट करना चाहते हैं।',
-          'जेनरेट होते ही आपका वर्कफ़्लो सीधे एडिटर में खुल जाएगा।',
+          'अंग्रेज़ी, हिन्दी या बंगाली में लिखें कि आप क्या ऑटोमेट करना चाहते हैं।',
+          'जेनरेट होने के बाद ड्राफ्ट अपने आप सेव हो जाता है — आप प्रीव्यू देख सकते हैं या सीधे एडिटर खोल सकते हैं।',
         ],
         promptsTitle: 'उदाहरण प्रॉम्प्ट',
         prompts: [
@@ -267,7 +268,7 @@ const COPY: Record<
           },
           {
             name: 'GitHub व Gemini',
-            how: 'GitHub OAuth या Personal Access Token तथा AI Studio से Gemini API कुंजी जोड़ें।',
+            how: 'GitHub के लिए github.com/settings/tokens से Personal Access Token और Gemini के लिए AI Studio कुंजी जोड़ें।',
             why: 'GitHub डेटा पढ़ने और Gemini AI से सारांश बनाने के लिए।',
           },
         ],
@@ -334,13 +335,13 @@ const COPY: Record<
         intro: 'অ্যাকাউন্ট তৈরি করার সাথে সাথে আপনার ব্যক্তিগত ওয়ার্কস্পেস তৈরি হয়। আপনার সব ডেটা ও ক্রেডেনশিয়াল শুধু আপনার ওয়ার্কস্পেসেই সুরক্ষিত থাকে।',
         bullets: [
           'Workflows-এ গিয়ে "Generate with AI" বাটনে ক্লিক করুন।',
-          'সহজ ভাষায় লিখুন আপনি কী অটোমেট করতে চান।',
-          'তৈরি হওয়ার পর সরাসরি এডিটরে ওয়ার্কফ্লোটি খুলে যাবে।',
+          'সহজ বাংলা, হিন্দি বা ইংরেজিতে লিখুন আপনি কী অটোমেট করতে চান।',
+          'তৈরি হওয়ার পর ড্রাফট সেভ হবে এবং আপনি প্রিভিউ দেখে বা সরাসরি এডিটরে খুলতে পারবেন।',
         ],
         promptsTitle: 'উদাহরণ প্রম্পট',
         prompts: [
+          'প্রতিদিন সকালে GitHub issues এনে Google Sheet এ রাখো',
           'Every morning, fetch open GitHub issues from owner/repo and save title, state, created_at, and html_url to a Google Sheet tab named GitHub Issues.',
-          'Fetch data from my API URL, summarize with Gemini, and create a Gmail draft.',
         ],
       },
       credentials: {
@@ -359,7 +360,7 @@ const COPY: Record<
           },
           {
             name: 'GitHub ও Gemini',
-            how: 'GitHub OAuth বা টোকেন এবং AI Studio থেকে Gemini API কী যোগ করুন।',
+            how: 'GitHub-এর জন্য github.com/settings/tokens থেকে Personal Access Token এবং AI Studio থেকে Gemini API কী যোগ করুন।',
             why: 'GitHub ইস্যু পড়া ও AI সারাংশ তৈরির জন্য।',
           },
         ],

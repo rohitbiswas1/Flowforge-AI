@@ -35,6 +35,15 @@ export const FALLBACK_GEMINI_MODELS = [
   'gemini-flash-lite-latest',
 ];
 
+const EXCLUDED_MODEL_PATTERN =
+  /image|imagen|veo|embedding|aqa|tts|audio|live|transcribe|computer-use|robotics|deep-research|learnlm|lyria|gemma|nano|banana/i;
+
+export function isTextCapableGeminiModel(rawName: string): boolean {
+  const shortName = rawName.replace(/^models\//, '').trim();
+  if (!shortName.startsWith('gemini-')) return false;
+  return !EXCLUDED_MODEL_PATTERN.test(shortName);
+}
+
 const verifiedModelsCache = new Map<string, number>();
 const availableModelsCache = new Map<string, { models: string[]; cachedAt: number }>();
 const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -121,8 +130,7 @@ export async function listAvailableGeminiModels(
     for await (const m of pager) {
       const rawName = m.name ?? '';
       const shortName = rawName.replace(/^models\//, '');
-      if (!shortName.startsWith('gemini-')) continue;
-      if (/embedding|imagen|veo|aqa|tts|audio|robotics|computer-use/i.test(shortName)) continue;
+      if (!isTextCapableGeminiModel(shortName)) continue;
       const actions = m.supportedActions ?? m.supportedGenerationMethods ?? [];
       if (actions.length > 0 && !actions.includes('generateContent')) continue;
       usable.push(shortName);
@@ -139,8 +147,7 @@ export async function listAvailableGeminiModels(
       for (const m of body.models ?? []) {
         const rawName = m.name ?? '';
         const shortName = rawName.replace(/^models\//, '');
-        if (!shortName.startsWith('gemini-')) continue;
-        if (/embedding|imagen|veo|aqa|tts|audio|robotics|computer-use/i.test(shortName)) continue;
+        if (!isTextCapableGeminiModel(shortName)) continue;
         const methods = m.supportedGenerationMethods ?? [];
         if (methods.length > 0 && !methods.includes('generateContent')) continue;
         usable.push(shortName);

@@ -40,7 +40,7 @@ const PROVIDER_TOKEN_HELP: Record<
     scopes: 'Requests Gmail access (gmail.compose, gmail.readonly, gmail.modify) for drafts, emails, and inbox triggers.',
   },
   github: {
-    where: 'Connect via GitHub OAuth or generate a Fine-Grained / Classic Personal Access Token in GitHub Developer Settings.',
+    where: 'Generate a Fine-Grained or Classic Personal Access Token in GitHub Developer Settings.',
     scopes: 'Required permissions: Issues (Read & Write), Contents (Read), Pull Requests (Read) — or classic "repo" scope.',
     linkUrl: 'https://github.com/settings/tokens?type=beta',
     linkLabel: 'Open GitHub Token Settings',
@@ -333,8 +333,7 @@ export default function CredentialsPage() {
       <div className="flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-emerald-400">
         <ShieldCheck className="h-4 w-4 shrink-0" />
         <span>
-          Workspace-isolated vault: credentials stored here are accessible only to authorized
-          members of {activeWorkspace?.name ?? 'this workspace'}.
+          {`Workspace-isolated vault: credentials stored here are accessible only to authorized members of ${activeWorkspace?.name ?? 'this workspace'}.`}
         </span>
       </div>
 
@@ -503,175 +502,178 @@ export default function CredentialsPage() {
             </select>
           </div>
 
-          {(provider === 'google_sheets' || provider === 'gmail') && (
-            <div className="space-y-3 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
-              <p className="text-xs text-[var(--text-muted)]">
-                Recommended: Connect your Google account securely using OAuth 2.0 + PKCE.
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void handleStartOAuth(provider)}
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> Connect Google Account (OAuth 2.0)
-              </Button>
-            </div>
-          )}
-
-          {provider === 'github' && (
-            <div className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2.5 text-xs">
-              <span className="text-[var(--text-muted)]">Optional: connect via GitHub OAuth</span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleStartOAuth('github')}
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> Connect OAuth
-              </Button>
-            </div>
-          )}
-
-          {PROVIDER_TOKEN_HELP[provider] && (
-            <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs">
-              <p className="font-medium text-[var(--text)]">How to get your token &amp; scopes</p>
-              <p className="text-[11px] text-[var(--text-muted)]">{PROVIDER_TOKEN_HELP[provider].where}</p>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                <strong>Required scopes:</strong> {PROVIDER_TOKEN_HELP[provider].scopes}
-              </p>
-              {PROVIDER_TOKEN_HELP[provider].linkUrl && (
-                <a
-                  href={PROVIDER_TOKEN_HELP[provider].linkUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:underline"
-                >
-                  {PROVIDER_TOKEN_HELP[provider].linkLabel}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-          )}
-
-          <Input
-            label="Credential Name"
-            placeholder={`e.g. Production ${selectedDef?.name ?? provider}`}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-          />
-
-          {provider === 'http_api' ? (
+          {(provider === 'google_sheets' || provider === 'gmail') ? (
             <div className="space-y-3">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
-                  Auth Method
-                </label>
-                <select
-                  value={httpAuthType}
-                  onChange={(e) => setHttpAuthType(e.target.value)}
-                  className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm"
+              <div className="space-y-3 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
+                <p className="text-xs text-[var(--text-muted)]">
+                  Connect your Google account securely using OAuth 2.0 + PKCE. Manual secrets are not needed for Google integrations.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleStartOAuth(provider)}
                 >
-                  <option value="bearer_token">Bearer Token</option>
-                  <option value="api_key">API Key Header</option>
-                  <option value="basic_auth">Basic Auth</option>
-                </select>
+                  <ExternalLink className="h-3.5 w-3.5" /> Connect Google Account (OAuth 2.0)
+                </Button>
               </div>
-              {httpAuthType === 'basic_auth' ? (
-                <>
-                  <Input
-                    label="Username"
-                    value={httpUsername}
-                    onChange={(e) => setHttpUsername(e.target.value)}
-                    required
-                  />
-                  <Input
-                    label="Password"
-                    type="password"
-                    autoComplete="new-password"
-                    value={httpPassword}
-                    onChange={(e) => setHttpPassword(e.target.value)}
-                    required
-                  />
-                </>
-              ) : (
-                <>
-                  {httpAuthType === 'api_key' && (
-                    <Input
-                      label="Header Name"
-                      value={httpHeaderName}
-                      onChange={(e) => setHttpHeaderName(e.target.value)}
-                      placeholder="X-API-Key"
-                    />
-                  )}
-                  <div className="space-y-1.5">
-                    <label htmlFor="cred-http-secret" className="block text-xs font-medium text-[var(--text-muted)]">
-                      {httpAuthType === 'api_key' ? 'API Key' : 'Bearer Token'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="cred-http-secret"
-                        type={showSecret ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        placeholder="Paste token..."
-                        value={secret}
-                        onChange={(e) => setSecret(e.target.value)}
-                        required
-                        className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowSecret((p) => !p)}
-                        aria-label={showSecret ? 'Hide token' : 'Show token'}
-                        className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
-                      >
-                        {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                </>
+              {PROVIDER_TOKEN_HELP[provider] && (
+                <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs">
+                  <p className="font-medium text-[var(--text)]">Requested Permissions</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {PROVIDER_TOKEN_HELP[provider].scopes}
+                  </p>
+                </div>
               )}
+              <div className="flex justify-end">
+                <Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>
+                  Close
+                </Button>
+              </div>
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <label htmlFor="cred-secret-input" className="block text-xs font-medium text-[var(--text-muted)]">
-                {provider === 'telegram'
-                  ? 'Bot Token (from @BotFather)'
-                  : provider === 'github'
-                    ? 'Personal Access Token'
-                    : provider === 'gemini'
-                      ? 'Gemini API Key'
-                      : 'Secret / Token'}
-              </label>
-              <div className="relative">
-                <input
-                  id="cred-secret-input"
-                  type={showSecret ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  placeholder="Paste masked token or API key..."
-                  value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
-                  required
-                  className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSecret((p) => !p)}
-                  aria-label={showSecret ? 'Hide token' : 'Show token'}
-                  className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
-                >
-                  {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-          )}
+            <>
+              {PROVIDER_TOKEN_HELP[provider] && (
+                <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs">
+                  <p className="font-medium text-[var(--text)]">How to get your token &amp; scopes</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">{PROVIDER_TOKEN_HELP[provider].where}</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    <strong>Required scopes:</strong> {PROVIDER_TOKEN_HELP[provider].scopes}
+                  </p>
+                  {PROVIDER_TOKEN_HELP[provider].linkUrl && (
+                    <a
+                      href={PROVIDER_TOKEN_HELP[provider].linkUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:underline"
+                    >
+                      {PROVIDER_TOKEN_HELP[provider].linkLabel}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              )}
 
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setAddOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit">Encrypt &amp; Save</Button>
-          </div>
+              <Input
+                label="Credential Name"
+                placeholder={`e.g. Production ${selectedDef?.name ?? provider}`}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+              />
+
+              {provider === 'http_api' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
+                      Auth Method
+                    </label>
+                    <select
+                      value={httpAuthType}
+                      onChange={(e) => setHttpAuthType(e.target.value)}
+                      className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm"
+                    >
+                      <option value="bearer_token">Bearer Token</option>
+                      <option value="api_key">API Key Header</option>
+                      <option value="basic_auth">Basic Auth</option>
+                    </select>
+                  </div>
+                  {httpAuthType === 'basic_auth' ? (
+                    <>
+                      <Input
+                        label="Username"
+                        value={httpUsername}
+                        onChange={(e) => setHttpUsername(e.target.value)}
+                        required
+                      />
+                      <Input
+                        label="Password"
+                        type="password"
+                        autoComplete="new-password"
+                        value={httpPassword}
+                        onChange={(e) => setHttpPassword(e.target.value)}
+                        required
+                      />
+                    </>
+                  ) : (
+                    <>
+                      {httpAuthType === 'api_key' && (
+                        <Input
+                          label="Header Name"
+                          value={httpHeaderName}
+                          onChange={(e) => setHttpHeaderName(e.target.value)}
+                          placeholder="X-API-Key"
+                        />
+                      )}
+                      <div className="space-y-1.5">
+                        <label htmlFor="cred-http-secret" className="block text-xs font-medium text-[var(--text-muted)]">
+                          {httpAuthType === 'api_key' ? 'API Key' : 'Bearer Token'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="cred-http-secret"
+                            type={showSecret ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            placeholder="Paste token..."
+                            value={secret}
+                            onChange={(e) => setSecret(e.target.value)}
+                            required
+                            className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSecret((p) => !p)}
+                            aria-label={showSecret ? 'Hide token' : 'Show token'}
+                            className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
+                          >
+                            {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label htmlFor="cred-secret-input" className="block text-xs font-medium text-[var(--text-muted)]">
+                    {provider === 'telegram'
+                      ? 'Bot Token (from @BotFather)'
+                      : provider === 'github'
+                        ? 'Personal Access Token'
+                        : provider === 'gemini'
+                          ? 'Gemini API Key'
+                          : 'Secret / Token'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="cred-secret-input"
+                      type={showSecret ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Paste masked token or API key..."
+                      value={secret}
+                      onChange={(e) => setSecret(e.target.value)}
+                      required
+                      className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] focus:border-violet-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((p) => !p)}
+                      aria-label={showSecret ? 'Hide token' : 'Show token'}
+                      className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
+                    >
+                      {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setAddOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit">Encrypt &amp; Save</Button>
+              </div>
+            </>
+          )}
         </form>
       </Dialog>
 

@@ -5,7 +5,7 @@ import rateLimit from 'express-rate-limit';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { prisma, WorkspaceRole } from '@flowforge/database';
-import { LoginSchema, RegisterSchema } from '@flowforge/shared';
+import { LoginSchema, normalizeTimezone, RegisterSchema } from '@flowforge/shared';
 import { getAppBaseUrl, type AppEnv } from '../config/env.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
@@ -67,7 +67,7 @@ export function createAuthRouter(
             email: data.email,
             name: data.name,
             passwordHash,
-            timezone: data.timezone ?? 'UTC',
+            timezone: normalizeTimezone(data.timezone, 'UTC'),
             uiPreferences: { theme: 'dark', sidebarCollapsed: false },
           },
           select: { id: true, email: true, name: true, timezone: true, uiPreferences: true },
@@ -351,7 +351,7 @@ export function createAuthRouter(
           email: user.email,
           name: user.name,
           image: user.image,
-          timezone: user.timezone,
+          timezone: normalizeTimezone(user.timezone, 'UTC'),
           uiPreferences: user.uiPreferences,
           createdAt: user.createdAt,
         },
@@ -372,7 +372,9 @@ export function createAuthRouter(
         where: { id: req.authUser!.id },
         data: {
           ...(data.name !== undefined ? { name: data.name } : {}),
-          ...(data.timezone !== undefined ? { timezone: data.timezone } : {}),
+          ...(data.timezone !== undefined
+            ? { timezone: normalizeTimezone(data.timezone, 'UTC') }
+            : {}),
           ...(data.uiPreferences !== undefined ? { uiPreferences: data.uiPreferences as object } : {}),
         },
         select: {
@@ -384,6 +386,57 @@ export function createAuthRouter(
         },
       });
       res.json({ user: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/me', requireAuth, async (req, res, next) => {
+    try {
+      const body = z
+        .object({
+          confirmation: z.literal('DELETE'),
+          password: z.string().optional(),
+        })
+        .parse(req.body ?? {});
+
+      const user = await prisma.user.findUnique({
+        where: { id: req.authUser!.id },
+        include: {
+          workspaceMembers: {
+            include: {
+              workspace: {
+                include: { _count: { select: { members: true } } },
+              },
+            },
+          },
+        },
+      });
+      if (!user) {
+        throw new ApiError(404, 'USER_NOT_FOUND', 'Account not found.');
+      }
+
+      if (user.passwordHash) {
+        if (!body.password) {
+          throw new ApiError(400, 'PASSWORD_REQUIRED', 'Enter your password to confirm account deletion.');
+        }
+        const ok = await bcrypt.compare(body.password, user.passwordHash);
+        if (!ok) {
+          throw new ApiError(401, 'INVALID_PASSWORD', 'Password confirmation is incorrect.');
+        }
+      }
+
+      await prisma.$transaction(async (tx) => {
+        for (const membership of user.workspaceMembers) {
+          const ws = membership.workspace;
+          if (ws.isPersonal || (membership.role === WorkspaceRole.OWNER && ws._count.members === 1)) {
+            await tx.workspace.delete({ where: { id: ws.id } });
+          }
+        }
+        await tx.user.delete({ where: { id: user.id } });
+      });
+
+      res.status(204).send();
     } catch (err) {
       next(err);
     }

@@ -1,11 +1,14 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { ExecutionStatus, prisma, WorkflowStatus, WorkspaceRole } from '@flowforge/database';
+import type { AppEnv } from '../config/env.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { computeWorkspaceAnalytics } from '../services/analytics.js';
 import { ensureOfficialTemplatesSeeded } from '../services/official-templates.js';
+import { auditActiveWorkflows } from '../services/workflow-audit.js';
 
 export function createDashboardRouter(
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+  env?: Pick<AppEnv, 'GEMINI_DEFAULT_API_KEY'>,
 ) {
   const router = Router({ mergeParams: true });
   router.use(requireAuth);
@@ -14,6 +17,7 @@ export function createDashboardRouter(
     try {
       const workspaceId = req.workspace!.workspaceId;
       await ensureOfficialTemplatesSeeded().catch(() => {});
+      await auditActiveWorkflows({ workspaceId, env }).catch(() => {});
 
       const [
         totalWorkflows,
@@ -24,6 +28,7 @@ export function createDashboardRouter(
         recentWorkflows,
         recentExecutions,
         quickTemplates,
+        alerts,
       ] = await Promise.all([
         prisma.workflow.count({ where: { workspaceId } }),
         prisma.workflow.count({ where: { workspaceId, status: WorkflowStatus.ACTIVE } }),
@@ -55,6 +60,20 @@ export function createDashboardRouter(
           orderBy: { createdAt: 'asc' },
           select: { id: true, slug: true, title: true, description: true, category: true },
         }),
+        prisma.notification.findMany({
+          where: { workspaceId, readAt: null },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: {
+            id: true,
+            workflowId: true,
+            type: true,
+            severity: true,
+            title: true,
+            message: true,
+            createdAt: true,
+          },
+        }),
       ]);
 
       const successRate =
@@ -72,6 +91,7 @@ export function createDashboardRouter(
         recentWorkflows,
         recentExecutions,
         quickTemplates,
+        alerts,
         checklist: {
           hasCreatedWorkflow: totalWorkflows > 0,
           hasAddedCredential: credentialCount > 0,
@@ -86,7 +106,17 @@ export function createDashboardRouter(
   router.get('/analytics', requireWorkspaceRole(WorkspaceRole.VIEWER), async (req, res, next) => {
     try {
       const workspaceId = req.workspace!.workspaceId;
-      const analytics = await computeWorkspaceAnalytics(workspaceId);
+      const daysParam = req.query.days;
+      const days =
+        typeof daysParam === 'string' && daysParam !== 'all' && Number.isFinite(Number(daysParam))
+          ? Math.max(1, Math.min(365, Number(daysParam)))
+          : undefined;
+      const workflowId =
+        typeof req.query.workflowId === 'string' && req.query.workflowId.trim()
+          ? req.query.workflowId.trim()
+          : undefined;
+
+      const analytics = await computeWorkspaceAnalytics(workspaceId, { days, workflowId });
       res.json({ analytics });
     } catch (err) {
       next(err);

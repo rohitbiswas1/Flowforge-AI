@@ -16,6 +16,7 @@ interface ExecutionRecord {
   id: string;
   status: 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT';
   triggerType: string;
+  isSimulation?: boolean;
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
@@ -54,6 +55,7 @@ export default function ExecutionsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
   const [status, setStatus] = React.useState('ALL');
+  const [runType, setRunType] = React.useState<'all' | 'live' | 'simulation'>('all');
 
   React.useEffect(() => {
     document.title = 'Executions — FlowForge AI';
@@ -72,6 +74,7 @@ export default function ExecutionsPage() {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (status !== 'ALL') params.set('status', status);
+      if (runType !== 'all') params.set('type', runType);
 
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/executions?${params.toString()}`,
@@ -89,7 +92,7 @@ export default function ExecutionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized, search, status]);
+  }, [activeWorkspace, loadingWorkspaces, workspacesInitialized, search, status, runType]);
 
   React.useEffect(() => {
     void loadExecutions();
@@ -157,6 +160,28 @@ export default function ExecutionsPage() {
           <option value="CANCELLED">Cancelled</option>
           <option value="TIMED_OUT">Timed Out</option>
         </select>
+        <div className="flex items-center rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs">
+          {(
+            [
+              ['all', 'All'],
+              ['live', 'Live Runs'],
+              ['simulation', 'Simulations'],
+            ] as const
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setRunType(val)}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                runType === val
+                  ? 'bg-violet-500/20 font-medium text-violet-300'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <WakingServerNotice
@@ -205,9 +230,12 @@ export default function ExecutionsPage() {
               {executions.map((ex) => (
                 <tr key={ex.id} className="hover:bg-[var(--surface-elevated)]/40">
                   <td className="px-4 py-3 font-medium">
-                    <Link href={`/executions/${ex.id}`} className="hover:text-violet-400">
-                      {ex.workflow.name}
-                    </Link>
+                    <div className="flex items-center gap-2">
+                      <Link href={`/executions/${ex.id}`} className="hover:text-violet-400">
+                        {ex.workflow.name}
+                      </Link>
+                      {ex.isSimulation && <Badge tone="violet">Simulation</Badge>}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <Badge tone={statusTone(ex.status)}>{ex.status}</Badge>

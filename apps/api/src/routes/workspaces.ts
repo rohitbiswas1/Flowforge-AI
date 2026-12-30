@@ -279,5 +279,44 @@ export function createWorkspacesRouter(
     },
   );
 
+  router.post(
+    '/:workspaceId/leave',
+    requireWorkspaceRole(WorkspaceRole.VIEWER),
+    async (req, res, next) => {
+      try {
+        const workspaceId = req.workspace!.workspaceId;
+        const workspace = await prisma.workspace.findUnique({
+          where: { id: workspaceId },
+          include: {
+            members: { select: { id: true, userId: true, role: true } },
+          },
+        });
+        if (!workspace) {
+          throw new ApiError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
+        }
+        if (workspace.isPersonal) {
+          throw new ApiError(400, 'CANNOT_LEAVE_PERSONAL', 'You cannot leave your personal workspace.');
+        }
+        const myMembership = workspace.members.find((m) => m.userId === req.authUser!.id);
+        if (!myMembership) {
+          throw new ApiError(404, 'MEMBER_NOT_FOUND', 'Membership not found.');
+        }
+        const ownerCount = workspace.members.filter((m) => m.role === WorkspaceRole.OWNER).length;
+        if (myMembership.role === WorkspaceRole.OWNER && ownerCount <= 1) {
+          throw new ApiError(
+            400,
+            'SOLE_OWNER_CANNOT_LEAVE',
+            'Transfer ownership or delete the workspace instead of leaving as sole owner.',
+          );
+        }
+
+        await prisma.workspaceMember.delete({ where: { id: myMembership.id } });
+        res.status(204).send();
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   return router;
 }

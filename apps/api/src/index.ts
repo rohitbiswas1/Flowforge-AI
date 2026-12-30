@@ -4,12 +4,16 @@ import { loadEnv } from './config/env.js';
 import { closeQueueResources } from './queue/execution-queue.js';
 import { executionEventBus } from './queue/events.js';
 import { startExecutionWorker, stopExecutionWorker } from './queue/worker.js';
+import { auditActiveWorkflows } from './services/workflow-audit.js';
 
 const env = loadEnv();
 const app = createApp(env);
 
 const server = app.listen(env.API_PORT, () => {
   console.log(`[flowforge-api] listening on http://localhost:${env.API_PORT} (${env.NODE_ENV})`);
+  auditActiveWorkflows({ env, force: true }).catch((err) => {
+    console.warn('[flowforge-api] startup active-workflow audit warning:', (err as Error)?.message ?? err);
+  });
 });
 
 if (process.env.RUN_WORKER_IN_PROCESS === 'true') {

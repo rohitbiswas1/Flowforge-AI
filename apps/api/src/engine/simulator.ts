@@ -39,6 +39,8 @@ export interface WorkflowSimulationResult {
   expectedRecordCount: number | null;
   recordMetrics: SimulationRecordMetrics;
   validationFailures: string[];
+  warnings: string[];
+  emptyPayloadWarning: string | null;
   estimatedDurationMs: number;
   actualApiCalls: number;
   estimatedApiCalls: number;
@@ -339,6 +341,7 @@ export async function simulateWorkflowDag(params: {
   const activeEdges = new Set<string>();
   const nodeResults: SimulatedNodeResult[] = [];
   const validationFailures: string[] = [...validationErrors];
+  const simWarnings: string[] = [];
   let estimatedDurationMs = 0;
   let estimatedApiCalls = 0;
   let estimatedAiTokens = 0;
@@ -506,6 +509,16 @@ export async function simulateWorkflowDag(params: {
 
         for (const e of outgoing.get(node.id) ?? []) activeEdges.add(e.id);
 
+        const nodeWarnings = [...simRes.warnings];
+        if (
+          mockOverrides[node.id] === undefined &&
+          !nodeWarnings.some((w) => w.toLowerCase().includes('dry-run'))
+        ) {
+          nodeWarnings.push(
+            `Dry-run simulation skipped live "${node.type}" call — returned sample output without hitting external APIs.`,
+          );
+        }
+
         nodeResults.push({
           nodeId: node.id,
           nodeType: node.type,
@@ -515,7 +528,7 @@ export async function simulateWorkflowDag(params: {
           sideEffectPrevented: simRes.sideEffectPrevented,
           input: redactSecrets(nodeInput),
           output: redactSecrets(simRes.output),
-          warnings: simRes.warnings,
+          warnings: nodeWarnings,
         });
         estimatedDurationMs += simRes.estimatedMs;
         estimatedApiCalls += simRes.apiCalls;
@@ -546,6 +559,49 @@ export async function simulateWorkflowDag(params: {
     recordMetrics.processed ??
     recordMetrics.mockReadback;
 
+  const isTriggerInputEmpty =
+    sampleInput === undefined ||
+    sampleInput === null ||
+    (typeof sampleInput === 'object' && !Array.isArray(sampleInput) && Object.keys(sampleInput).length === 0);
+  const manualOrWebhookRoot = graph.nodes.find(
+    (n) => n.type === 'manual_trigger' || n.type === 'webhook_trigger',
+  );
+  let hasNonEmptyNodeSample = false;
+  if (manualOrWebhookRoot && manualOrWebhookRoot.type === 'manual_trigger') {
+    try {
+      const parsedRootSample = JSON.parse(
+        String((manualOrWebhookRoot.config as { sampleInputJson?: string })?.sampleInputJson ?? '{}'),
+      );
+      hasNonEmptyNodeSample =
+        parsedRootSample &&
+        typeof parsedRootSample === 'object' &&
+        (Array.isArray(parsedRootSample)
+          ? parsedRootSample.length > 0
+          : Object.keys(parsedRootSample).length > 0);
+    } catch {
+      hasNonEmptyNodeSample = false;
+    }
+  }
+
+  const simulatedExternalActions = nodeResults.filter(
+    (nr) => nr.sideEffectPrevented && nr.status === 'SUCCESS',
+  );
+  let emptyPayloadWarning: string | null = null;
+  if (
+    isTriggerInputEmpty &&
+    !hasNonEmptyNodeSample &&
+    recordMetrics.generated === null &&
+    simulatedExternalActions.length > 0
+  ) {
+    emptyPayloadWarning = `Dry-run ran with an empty trigger sample payload ({}): ${simulatedExternalActions.length} external action step(s) did not execute against live APIs and returned simulated mock data.`;
+    simWarnings.push(emptyPayloadWarning);
+  }
+  for (const nr of nodeResults) {
+    for (const w of nr.warnings) {
+      if (!simWarnings.includes(w)) simWarnings.push(w);
+    }
+  }
+
   return {
     isSimulation: true,
     status: hasFailed || validationErrors.length > 0 ? 'FAILED' : 'SUCCESS',
@@ -555,6 +611,8 @@ export async function simulateWorkflowDag(params: {
     expectedRecordCount,
     recordMetrics,
     validationFailures,
+    warnings: simWarnings,
+    emptyPayloadWarning,
     estimatedDurationMs,
     actualApiCalls: 0,
     estimatedApiCalls,

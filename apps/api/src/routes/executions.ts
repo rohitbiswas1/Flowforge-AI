@@ -37,11 +37,17 @@ export function createExecutionsRouter(
       const workspaceId = req.workspace!.workspaceId;
       const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const typeFilter = typeof req.query.type === 'string' ? req.query.type : 'all';
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
 
       const where: Prisma.ExecutionWhereInput = {
         workspaceId,
+        ...(typeFilter === 'live'
+          ? { isSimulation: false }
+          : typeFilter === 'simulation'
+            ? { isSimulation: true }
+            : {}),
         ...(status && Object.values(ExecutionStatus).includes(status as ExecutionStatus)
           ? { status: status as ExecutionStatus }
           : {}),
