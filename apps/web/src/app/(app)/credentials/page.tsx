@@ -22,7 +22,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
-import { ErrorRetryState } from '@/components/ui/error-retry';
+import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
+import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { Input } from '@/components/ui/input';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
@@ -143,7 +144,7 @@ export default function CredentialsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/credentials`,
         { cache: 'no-store' },
-        22000,
+        12000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load credentials.'));
@@ -336,6 +337,13 @@ export default function CredentialsPage() {
           members of {activeWorkspace?.name ?? 'this workspace'}.
         </span>
       </div>
+
+      <WakingServerNotice
+        show={useSlowLoading(
+          (loadingWorkspaces || loading) && !workspaceError && !error,
+          3000,
+        )}
+      />
 
       {loading ? (
         <Skeleton className="h-40 w-full" />

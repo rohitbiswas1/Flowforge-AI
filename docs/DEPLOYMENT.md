@@ -25,13 +25,13 @@
 
 ---
 
-## 3. Starting the Production Stack
+## 3. Starting the Production Stack (Docker Compose)
 
 ```bash
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Run Prisma schema deployment inside the API container (or before starting):
+The API image (`deploy/Dockerfile.api`) executes `scripts/start-api.sh`, which runs Prisma schema migrations (`prisma migrate deploy`) with `set -eu` before starting `apps/api/dist/index.js`. You can also verify/re-run migrations manually:
 
 ```bash
 docker compose -f docker-compose.prod.yml exec api npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma
@@ -43,7 +43,28 @@ Verify readiness:
 
 ---
 
-## 4. Reverse Proxy & Automatic TLS (`deploy/Caddyfile`)
+## 4. Render API Deployment (`render.yaml`) & Exact Start Command
+
+FlowForge's managed Render Blueprint is defined in `render.yaml` alongside `deploy/Dockerfile.api` and `scripts/start-api.sh`.
+
+- **Render Blueprint / Docker Start Command (`dockerCommand`):**
+  ```sh
+  ./scripts/start-api.sh
+  ```
+- **Render Node Web Service Start Command (if configured manually without Docker):**
+  ```sh
+  npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma && node apps/api/dist/index.js
+  ```
+- **Build Command (manual Node Web Service):**
+  ```sh
+  npm ci && npm run build --workspace=@flowforge/shared && npm run build --workspace=@flowforge/database && npm run build --workspace=@flowforge/api
+  ```
+
+`scripts/start-api.sh` sets `set -eu` so if `prisma migrate deploy` fails (e.g., unreachable database or failed migration), the container exits non-zero loudly and never serves HTTP traffic against a stale database schema. Set `API_PORT` (defaulting to Render's injected `PORT` or `4000`) and configure `AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `REDIS_URL`, `API_URL`, `APP_URL`, and `CORS_ORIGIN`.
+
+---
+
+## 5. Reverse Proxy & Automatic TLS (`deploy/Caddyfile`)
 
 Caddy 2 terminates TLS automatically using Let's Encrypt (`ACME_EMAIL`) and sets security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
 - `/api/v1/*` and `/health*` route to `api:4000`
@@ -51,7 +72,7 @@ Caddy 2 terminates TLS automatically using Let's Encrypt (`ACME_EMAIL`) and sets
 
 ---
 
-## 5. Automated Backups & Restoration
+## 6. Automated Backups & Restoration
 
 - **Backup (compressed `pg_dump` with 14-day retention):**
   ```bash
@@ -68,6 +89,6 @@ Caddy 2 terminates TLS automatically using Let's Encrypt (`ACME_EMAIL`) and sets
 
 ---
 
-## 6. Graceful Shutdown
+## 7. Graceful Shutdown
 
 Both `apps/api` (`index.ts`) and `worker` (`worker.ts`) handle `SIGINT` and `SIGTERM` by stopping the BullMQ worker, closing queue/Redis event bus connections, disconnecting Prisma, and exiting cleanly within a 10-second timeout.

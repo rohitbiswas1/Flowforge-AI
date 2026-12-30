@@ -21,7 +21,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
-import { ErrorRetryState } from '@/components/ui/error-retry';
+import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
+import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { Input } from '@/components/ui/input';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
@@ -87,7 +88,7 @@ export default function WorkflowsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/workflows?${params.toString()}`,
         { cache: 'no-store' },
-        22000,
+        12000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load workflows.'));
@@ -274,6 +275,13 @@ export default function WorkflowsPage() {
       </div>
 
       {/* Content */}
+      <WakingServerNotice
+        show={useSlowLoading(
+          (loadingWorkspaces || loading) && !workspaceError && !error,
+          3000,
+        )}
+      />
+
       {loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Skeleton className="h-36 w-full" />

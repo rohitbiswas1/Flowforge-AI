@@ -10,7 +10,10 @@ const DEV_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123
 const EnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-    API_PORT: z.coerce.number().int().positive().default(4000),
+    API_PORT: z.preprocess(
+      (v) => v ?? process.env.PORT,
+      z.coerce.number().int().positive().default(4000),
+    ),
     API_URL: z.string().default('http://localhost:4000'),
     APP_URL: z.string().optional(),
     NEXT_PUBLIC_APP_URL: z.string().optional(),

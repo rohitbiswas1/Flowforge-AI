@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { SignJWT } from 'jose';
 import { prisma } from '@flowforge/database';
-import { getNodeDefinition, validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
+import { getNodeDefinition, OFFICIAL_TEMPLATE_SPECS, validateWorkflowGraph, type WorkflowNode, type WorkflowEdge } from '@flowforge/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { generateWorkflowWithAi, type GeminiCaller } from './ai/workflow-generator.js';
@@ -689,7 +689,29 @@ describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () =
       const tplBody = (await tplRes.json()) as {
         templates: Array<{ id: string; slug: string; title: string }>;
       };
-      expect(tplBody.templates.length).toBeGreaterThanOrEqual(6);
+      expect(tplBody.templates).toHaveLength(OFFICIAL_TEMPLATE_SPECS.length);
+      for (const expectedTpl of OFFICIAL_TEMPLATE_SPECS) {
+        expect(tplBody.templates).toContainEqual(
+          expect.objectContaining({ slug: expectedTpl.slug, title: expectedTpl.title }),
+        );
+      }
+
+      // Repeated GET must be idempotent with zero duplicate rows
+      const tplResRepeat = await fetch(`${baseUrl}/api/v1/templates`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      expect(tplResRepeat.status).toBe(200);
+      const tplRepeatBody = (await tplResRepeat.json()) as {
+        templates: Array<{ id: string; slug: string; title: string }>;
+      };
+      expect(tplRepeatBody.templates).toHaveLength(OFFICIAL_TEMPLATE_SPECS.length);
+      expect(new Set(tplRepeatBody.templates.map((t) => t.slug)).size).toBe(
+        OFFICIAL_TEMPLATE_SPECS.length,
+      );
+
+      // /health warm-up endpoint responds cleanly
+      const healthRes = await fetch(`${baseUrl}/health`);
+      expect(healthRes.status).toBe(200);
 
       const targetTpl = tplBody.templates[0]!;
       const useRes = await fetch(
@@ -711,6 +733,7 @@ describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () =
       expect(dashAfterBody.recentWorkflows.some((w) => w.id === createdFromTpl.workflow.id)).toBe(
         true,
       );
+      await prisma.workflow.delete({ where: { id: createdFromTpl.workflow.id } }).catch(() => {});
     } finally {
       await prisma.execution.delete({ where: { id: execRecord.id } }).catch(() => {});
       await prisma.workflow.delete({ where: { id: workflow.id } }).catch(() => {});

@@ -8,7 +8,8 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
-import { ErrorRetryState } from '@/components/ui/error-retry';
+import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
+import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface ExecutionRecord {
@@ -75,7 +76,7 @@ export default function ExecutionsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/executions?${params.toString()}`,
         { cache: 'no-store' },
-        22000,
+        12000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load executions.'));
@@ -157,6 +158,13 @@ export default function ExecutionsPage() {
           <option value="TIMED_OUT">Timed Out</option>
         </select>
       </div>
+
+      <WakingServerNotice
+        show={useSlowLoading(
+          (loadingWorkspaces || loading) && !workspaceError && !error,
+          3000,
+        )}
+      />
 
       {loading ? (
         <Skeleton className="h-48 w-full" />

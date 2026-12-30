@@ -1,0 +1,62 @@
+# FlowForge AI — Render Blueprint (backend stack)
+# Deploys the API server (with in-process BullMQ worker), PostgreSQL, and
+# Redis (Key Value) on Render. The Next.js web app stays on Vercel and talks
+# to this API via API_URL. Secrets marked `sync: false` are entered once in
+# the Render Dashboard at Blueprint creation and never stored in Git.
+# AUTH_SECRET must match the AUTH_SECRET set on Vercel (web app).
+
+services:
+  - type: web
+    name: flowforge-api
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./deploy/Dockerfile.api
+    dockerContext: .
+    dockerCommand: ./scripts/start-api.sh
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: API_PORT
+        value: "10000"
+      - key: RUN_WORKER_IN_PROCESS
+        value: "true"
+      - key: API_URL
+        value: https://flowforge-api-fsf5.onrender.com
+      - key: APP_URL
+        value: https://flowforge-ai-fawn.vercel.app
+      - key: NEXT_PUBLIC_APP_URL
+        value: https://flowforge-ai-fawn.vercel.app
+      - key: CORS_ORIGIN
+        value: https://flowforge-ai-fawn.vercel.app
+      - key: DATABASE_URL
+        fromDatabase:
+          name: flowforge-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: flowforge-redis
+          type: keyvalue
+          property: connectionString
+      - key: AUTH_SECRET
+        sync: false
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: GEMINI_DEFAULT_API_KEY
+        sync: false
+
+  - type: keyvalue
+    name: flowforge-redis
+    region: singapore
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+
+databases:
+  - name: flowforge-db
+    region: singapore
+    plan: free
+    databaseName: flowforge
+    user: flowforge

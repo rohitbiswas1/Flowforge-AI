@@ -367,12 +367,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`,
           { cache: 'no-store' },
-          22000,
+          15000,
         ),
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/credentials`,
           { cache: 'no-store' },
-          22000,
+          12000,
         ),
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/ai/status`,

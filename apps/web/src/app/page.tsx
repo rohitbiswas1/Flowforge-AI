@@ -11,7 +11,8 @@ import {
   Sparkles,
   Workflow,
 } from 'lucide-react';
-import { APP_INFO } from '@flowforge/shared';
+import { APP_INFO, OFFICIAL_TEMPLATE_SPECS } from '@flowforge/shared';
+import { ApiWarmup } from '@/components/layout/api-warmup';
 
 const PREVIEW_STEPS = [
   { label: 'Schedule Trigger', detail: 'Every morning at 08:00 (your timezone)', category: 'Trigger' },
@@ -20,54 +21,10 @@ const PREVIEW_STEPS = [
   { label: 'Append Google Sheet', detail: 'Auto-formatted headers, wrapped rows & dedupe', category: 'Output' },
 ];
 
-const LANDING_TEMPLATES = [
-  {
-    slug: 'ai-email-summarizer',
-    title: 'Daily Email Summary',
-    category: 'Email',
-    description:
-      'Search unread Gmail messages each morning, summarize action items with Gemini AI, and save a clean digest.',
-  },
-  {
-    slug: 'github-issue-tracker',
-    title: 'GitHub Issue Tracker',
-    category: 'Developer tools',
-    description:
-      'Fetch open repository issues from GitHub, filter matching items, and save a structured report.',
-  },
-  {
-    slug: 'github-to-google-sheets',
-    title: 'Google Sheets Sync',
-    category: 'Data processing',
-    description:
-      'Collect GitHub issues on a schedule and save formatted, duplicate-free rows with clickable links.',
-  },
-  {
-    slug: 'daily-telegram-report',
-    title: 'Telegram Alert Bot',
-    category: 'Productivity',
-    description:
-      'Fetch JSON updates from an API endpoint and send formatted alerts straight to a Telegram chat.',
-  },
-  {
-    slug: 'webhook-event-processor',
-    title: 'Webhook Processor',
-    category: 'Developer tools',
-    description:
-      'Receive inbound webhook events, evaluate If/Else conditions, and store verified payloads.',
-  },
-  {
-    slug: 'ai-email-draft-assistant',
-    title: 'AI Email Draft Assistant',
-    category: 'AI automation',
-    description:
-      'Generate a polished email reply with Gemini AI and save it as a Gmail draft for review.',
-  },
-];
-
 export default function LandingPage() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <ApiWarmup />
       {/* Header */}
       <header className="border-b border-[var(--border)] bg-[var(--surface)]/80 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
@@ -228,7 +185,7 @@ export default function LandingPage() {
             </Link>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {LANDING_TEMPLATES.map((tpl) => (
+            {OFFICIAL_TEMPLATE_SPECS.map((tpl) => (
               <Link
                 key={tpl.slug}
                 href={`/templates?highlight=${encodeURIComponent(tpl.slug)}`}

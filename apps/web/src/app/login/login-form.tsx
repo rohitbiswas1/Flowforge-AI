@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 import { Eye, EyeOff, Info, Workflow } from 'lucide-react';
+import { ApiWarmup } from '@/components/layout/api-warmup';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -100,6 +101,7 @@ export function LoginForm({ initialOAuth }: { initialOAuth: OAuthProvidersState 
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 py-8">
+      <ApiWarmup />
       <div className="w-full max-w-sm space-y-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
         <div className="space-y-2 text-center">
           <Link href="/" className="inline-flex items-center gap-2">

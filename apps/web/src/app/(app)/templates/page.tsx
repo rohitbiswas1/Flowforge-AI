@@ -8,7 +8,8 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
-import { ErrorRetryState } from '@/components/ui/error-retry';
+import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
+import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface TemplateRecord {
@@ -51,7 +52,7 @@ export default function TemplatesPage() {
       const res = await fetchWithTimeout(
         `/api/backend/templates?${params.toString()}`,
         { cache: 'no-store' },
-        22000,
+        12000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load templates.'));
@@ -93,6 +94,8 @@ export default function TemplatesPage() {
     router.push(`/workflows/${body.workflow.id}/editor`);
   }
 
+  const showWakingBanner = useSlowLoading(loading && !error, 3000);
+
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <div>
@@ -130,6 +133,8 @@ export default function TemplatesPage() {
           ))}
         </div>
       </div>
+
+      <WakingServerNotice show={showWakingBanner} />
 
       {loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

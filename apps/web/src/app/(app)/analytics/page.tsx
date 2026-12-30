@@ -5,7 +5,8 @@ import { Activity, AlertTriangle, BarChart3, Clock, Cpu, Database } from 'lucide
 import { useApp } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Card, EmptyState, Skeleton } from '@/components/ui/card';
-import { ErrorRetryState } from '@/components/ui/error-retry';
+import { ErrorRetryState, WakingServerNotice } from '@/components/ui/error-retry';
+import { useSlowLoading } from '@/hooks/use-slow-loading';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
 interface AnalyticsData {
@@ -96,7 +97,7 @@ export default function AnalyticsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics`,
         { cache: 'no-store' },
-        22000,
+        12000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load analytics.'));
@@ -116,6 +117,10 @@ export default function AnalyticsPage() {
   }, [loadAnalytics]);
 
   const maxTrendTotal = Math.max(1, ...(data?.trends.map((t) => t.total) ?? [1]));
+  const isSlowLoading = useSlowLoading(
+    (loadingWorkspaces || loading) && !workspaceError && !error,
+    3000,
+  );
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -131,8 +136,11 @@ export default function AnalyticsPage() {
         )}
       </div>
 
-      {/* Top KPI Grid */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <WakingServerNotice show={isSlowLoading} />
+
+      {/* Top KPI Grid (hidden on load failure so stale zeros aren't shown) */}
+      {(loading || data) && !(workspaceError || error) && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
           {
             label: 'Total Live Executions',
@@ -183,7 +191,8 @@ export default function AnalyticsPage() {
             </Card>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {!loading && (workspaceError || error) ? (
         <ErrorRetryState
