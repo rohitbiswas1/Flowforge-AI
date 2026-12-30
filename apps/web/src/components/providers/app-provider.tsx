@@ -141,7 +141,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLoadingWorkspaces(true);
     setWorkspaceError(null);
     try {
-      const res = await fetchWithTimeout('/api/backend/workspaces', { cache: 'no-store' }, 12000);
+      const res = await fetchWithTimeout('/api/backend/workspaces', { cache: 'no-store' }, 60000, { retries: 1, retryDelayMs: 2000 });
       if (!res.ok) {
         const msg = await readApiError(res, 'Could not load your workspace. Please retry.');
         setWorkspaceError(msg);

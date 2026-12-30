@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { SignJWT } from 'jose';
 import { auth } from '@/auth';
 
+export const maxDuration = 60;
+
+export const dynamic = 'force-dynamic';
+
 const API_URL = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
 async function mintApiToken(userId: string, email?: string | null): Promise<string> {
@@ -49,7 +53,9 @@ async function proxyRequest(
     joinedPath.includes('/ai/') ||
     joinedPath.includes('/doctor/') ||
     joinedPath.includes('/stream');
-  const timeoutMs = joinedPath.includes('/stream') ? 120_000 : isLongRunning ? 55_000 : 18_000;
+  // Render free tier cold-starts can take 30-60s; the proxy must outwait
+  // them or every first request after idle fails with a workspace error.
+  const timeoutMs = joinedPath.includes('/stream') ? 120_000 : 55_000;
 
   try {
     const upstream = await fetch(targetUrl.toString(), {
