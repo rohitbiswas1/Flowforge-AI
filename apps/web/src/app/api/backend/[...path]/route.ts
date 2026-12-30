@@ -49,10 +49,6 @@ async function proxyRequest(
 
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
   const body = hasBody ? await req.text() : undefined;
-  const isLongRunning =
-    joinedPath.includes('/ai/') ||
-    joinedPath.includes('/doctor/') ||
-    joinedPath.includes('/stream');
   // Render free tier cold-starts can take 30-60s; the proxy must outwait
   // them or every first request after idle fails with a workspace error.
   const timeoutMs = joinedPath.includes('/stream') ? 120_000 : 55_000;
