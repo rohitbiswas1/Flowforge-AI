@@ -96,7 +96,7 @@ export default function AnalyticsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/dashboard/analytics`,
         { cache: 'no-store' },
-        12000,
+        22000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load analytics.'));

@@ -211,6 +211,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     workspacesInitialized,
     workspaceError,
     refreshWorkspaces,
+    setBreadcrumbLabel,
     toast,
   } = useApp();
   const reactFlow = useReactFlow<FlowCanvasNode, Edge>();
@@ -218,7 +219,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [workflowName, setWorkflowName] = React.useState('Untitled Workflow');
+  const [workflowName, setWorkflowName] = React.useState('');
   const [workflowDesc, setWorkflowDesc] = React.useState<string | null>(null);
   const [workflowStatus, setWorkflowStatus] = React.useState('DRAFT');
   const [privacyMode, setPrivacyMode] = React.useState(false);
@@ -234,10 +235,15 @@ function EditorInner({ workflowId }: { workflowId: string }) {
   const [clipboard, setClipboard] = React.useState<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] } | null>(null);
 
   const [saveState, setSaveState] = React.useState<SaveState>('saved');
-  const [libraryCollapsed, setLibraryCollapsed] = React.useState(false);
+  const [libraryCollapsed, setLibraryCollapsed] = React.useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1150 : false,
+  );
+  const [inspectorDismissed, setInspectorDismissed] = React.useState(false);
   const [bottomOpen, setBottomOpen] = React.useState(false);
   const [snapToGrid, setSnapToGrid] = React.useState(true);
-  const [showMiniMap, setShowMiniMap] = React.useState(true);
+  const [showMiniMap, setShowMiniMap] = React.useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1150 : true,
+  );
   const [recentTypes, setRecentTypes] = React.useState<string[]>([]);
 
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -282,7 +288,13 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   React.useEffect(() => {
     document.title = workflowName ? `${workflowName} — FlowForge AI` : 'Workflow Editor — FlowForge AI';
-  }, [workflowName]);
+    if (workflowName) {
+      setBreadcrumbLabel(workflowId, workflowName);
+    }
+    return () => {
+      setBreadcrumbLabel(workflowId, null);
+    };
+  }, [workflowId, workflowName, setBreadcrumbLabel]);
 
   const openNodeContextMenu = React.useCallback((e: React.MouseEvent, nodeId: string) => {
     setContextMenu({ x: e.clientX, y: e.clientY, nodeId });
@@ -298,6 +310,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     () => nodes.find((n) => n.selected) ?? null,
     [nodes],
   );
+
+  React.useEffect(() => {
+    if (selectedNode) {
+      setInspectorDismissed(false);
+    }
+  }, [selectedNode]);
 
   // Sync validation warning/error flags onto nodes without triggering history push
   React.useEffect(() => {
@@ -349,12 +367,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/workflows/${workflowId}`,
           { cache: 'no-store' },
-          15000,
+          22000,
         ),
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/credentials`,
           { cache: 'no-store' },
-          15000,
+          22000,
         ),
         fetchWithTimeout(
           `/api/backend/workspaces/${activeWorkspaceId}/ai/status`,
@@ -440,14 +458,14 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       setHistory(createHistoryState({ nodes: initNodes, edges: initEdges }));
       setSaveState(attachedFromOAuth ? 'unsaved' : 'saved');
 
-      if (wf.viewportJson && wf.viewportJson.zoom >= 0.55) {
+      if (wf.viewportJson && wf.viewportJson.zoom >= 0.72) {
         setTimeout(() => {
           reactFlowRef.current.setViewport(wf.viewportJson!);
         }, 60);
       } else {
         setTimeout(() => {
-          reactFlowRef.current.fitView({ padding: 0.25, minZoom: 0.65, maxZoom: 1.05, duration: 150 });
-        }, 90);
+          reactFlowRef.current.fitView({ padding: 0.22, minZoom: 0.72, maxZoom: 1.05, duration: 150 });
+        }, 120);
       }
     } catch (err) {
       setLoadError((err as Error)?.message || 'Unable to load workflow.');
@@ -1431,7 +1449,7 @@ function EditorInner({ workflowId }: { workflowId: string }) {
               toast(
                 validation.executionReady
                   ? 'Workflow graph is valid and ready to run.'
-                  : `Found ${validation.issues.length} validation issue(s).`,
+                  : `Found ${validation.issues.length} validation ${validation.issues.length === 1 ? 'issue' : 'issues'}.`,
                 validation.valid ? 'success' : 'error',
               );
             }}
@@ -1532,7 +1550,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       <div className="flex min-h-0 flex-1">
         <NodeLibrary
           collapsed={libraryCollapsed}
-          onToggleCollapse={() => setLibraryCollapsed((p) => !p)}
+          onToggleCollapse={() => {
+            setLibraryCollapsed((p) => !p);
+            setTimeout(() => {
+              reactFlowRef.current.fitView({ padding: 0.22, minZoom: 0.72, maxZoom: 1.05, duration: 180 });
+            }, 180);
+          }}
           recentTypes={recentTypes}
           readOnly={readOnly}
           onAddNode={(type) => handleAddNode(type)}
@@ -1573,10 +1596,10 @@ function EditorInner({ workflowId }: { workflowId: string }) {
             nodesDraggable={!readOnly}
             nodesConnectable={!readOnly}
             elementsSelectable
-            minZoom={0.4}
+            minZoom={0.45}
             maxZoom={1.5}
             fitView
-            fitViewOptions={{ padding: 0.25, minZoom: 0.65, maxZoom: 1.05 }}
+            fitViewOptions={{ padding: 0.22, minZoom: 0.72, maxZoom: 1.05 }}
             className="bg-[var(--bg)]"
           >
             <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#3f3f46" />
@@ -1632,6 +1655,11 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         {/* Right Node Inspector */}
         <NodeInspector
           node={selectedNode}
+          collapsed={inspectorDismissed}
+          onClosePanel={() => {
+            setInspectorDismissed(true);
+            setNodes((prev) => prev.map((n) => ({ ...n, selected: false })));
+          }}
           credentials={credentials}
           upstreamSamples={
             selectedNode
@@ -1699,13 +1727,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         >
           <div className="flex items-center gap-4">
             <span className="font-medium">
-              Validation ({validation.issues.length} issue{validation.issues.length === 1 ? '' : 's'})
+              {`Validation (${validation.issues.length} ${validation.issues.length === 1 ? 'issue' : 'issues'})`}
             </span>
             <span className="text-[var(--text-muted)]">
-              Nodes: {validation.stats.nodeCount} • Edges: {validation.stats.edgeCount} • Max Depth:{' '}
-              {validation.stats.maxDepth}
+              {`Nodes: ${validation.stats.nodeCount} • Edges: ${validation.stats.edgeCount} • Max Depth: ${validation.stats.maxDepth}`}
             </span>
-            <span className="text-[var(--text-muted)]">Revision: {revision}</span>
+            <span className="text-[var(--text-muted)]">{`Revision: ${revision}`}</span>
           </div>
           {bottomOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
         </button>

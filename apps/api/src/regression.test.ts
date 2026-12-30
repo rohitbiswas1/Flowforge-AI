@@ -627,4 +627,93 @@ describe('Regression Suite: Real Testing Bugs & Both End-to-End Workflows', () =
       'Asia/Kolkata',
     );
   });
+
+  it('returns accurate dashboard stats, recent workflows, populated templates, and schema-complete migrations', async () => {
+    const createWfRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/workflows`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Dashboard Telemetry Workflow',
+        description: 'Ensures dashboard matches persisted workflows and executions',
+      }),
+    });
+    expect(createWfRes.status).toBe(201);
+    const { workflow } = (await createWfRes.json()) as {
+      workflow: { id: string; currentVersionId: string };
+    };
+
+    const execRecord = await prisma.execution.create({
+      data: {
+        workspaceId,
+        workflowId: workflow.id,
+        workflowVersionId: workflow.currentVersionId,
+        triggeredById: ownerId,
+        status: 'SUCCESS',
+        isSimulation: false,
+        durationMs: 125,
+      },
+    });
+
+    try {
+      const dashRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/dashboard`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      expect(dashRes.status).toBe(200);
+      const dashBody = (await dashRes.json()) as {
+        stats: {
+          totalWorkflows: number;
+          totalExecutions: number;
+          completedExecutions: number;
+          successRate: number | null;
+        };
+        recentWorkflows: Array<{ id: string; name: string }>;
+        recentExecutions: Array<{ id: string; status: string }>;
+        quickTemplates: Array<{ id: string; slug: string; title: string }>;
+      };
+
+      expect(dashBody.stats.totalWorkflows).toBeGreaterThanOrEqual(1);
+      expect(dashBody.stats.totalExecutions).toBeGreaterThanOrEqual(1);
+      expect(dashBody.stats.completedExecutions).toBeGreaterThanOrEqual(1);
+      expect(dashBody.stats.successRate).toBe(100);
+      expect(dashBody.recentWorkflows.some((w) => w.id === workflow.id)).toBe(true);
+      expect(dashBody.recentExecutions.some((e) => e.id === execRecord.id)).toBe(true);
+      expect(dashBody.quickTemplates.length).toBeGreaterThanOrEqual(1);
+
+      const tplRes = await fetch(`${baseUrl}/api/v1/templates`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      expect(tplRes.status).toBe(200);
+      const tplBody = (await tplRes.json()) as {
+        templates: Array<{ id: string; slug: string; title: string }>;
+      };
+      expect(tplBody.templates.length).toBeGreaterThanOrEqual(6);
+
+      const targetTpl = tplBody.templates[0]!;
+      const useRes = await fetch(
+        `${baseUrl}/api/v1/templates/workspaces/${workspaceId}/use/${targetTpl.id}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        },
+      );
+      expect(useRes.status).toBe(201);
+      const createdFromTpl = (await useRes.json()) as { workflow: { id: string } };
+
+      const dashAfterRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspaceId}/dashboard`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      const dashAfterBody = (await dashAfterRes.json()) as {
+        recentWorkflows: Array<{ id: string }>;
+      };
+      expect(dashAfterBody.recentWorkflows.some((w) => w.id === createdFromTpl.workflow.id)).toBe(
+        true,
+      );
+    } finally {
+      await prisma.execution.delete({ where: { id: execRecord.id } }).catch(() => {});
+      await prisma.workflow.delete({ where: { id: workflow.id } }).catch(() => {});
+    }
+  });
 });

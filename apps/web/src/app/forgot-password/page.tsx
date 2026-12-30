@@ -10,6 +10,7 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [emailError, setEmailError] = React.useState<string | undefined>(undefined);
   const [result, setResult] = React.useState<{
     message: string;
     devResetUrl?: string;
@@ -23,12 +24,18 @@ export default function ForgotPasswordPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setEmailError('Please enter a valid email address.');
+      return;
+    }
+    setEmailError(undefined);
     setLoading(true);
     try {
       const res = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+        body: JSON.stringify({ email: trimmed }),
       });
       const body = (await res.json()) as {
         message?: string;
@@ -54,7 +61,7 @@ export default function ForgotPasswordPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4">
-      <div className="w-full max-w-sm space-y-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
+      <div className="w-full max-w-sm space-y-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
         <div className="space-y-2 text-center">
           <Link href="/" className="inline-flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-400">
@@ -64,12 +71,15 @@ export default function ForgotPasswordPage() {
           </Link>
           <h1 className="text-lg font-semibold tracking-tight">Reset your password</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Enter your account email and we&apos;ll send you a reset link.
+            Enter your account email and we&apos;ll prepare a password reset link.
           </p>
         </div>
 
         {error && (
-          <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+          <div
+            role="alert"
+            className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+          >
             {error}
           </div>
         )}
@@ -90,7 +100,7 @@ export default function ForgotPasswordPage() {
             )}
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <Input
               label="Email"
               name="email"
@@ -98,8 +108,12 @@ export default function ForgotPasswordPage() {
               autoComplete="email"
               placeholder="you@example.com"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (emailError) setEmailError(undefined);
+              }}
+              aria-invalid={Boolean(emailError)}
+              error={emailError}
             />
             <Button type="submit" className="w-full" disabled={loading}>
               <Mail className="h-3.5 w-3.5" />
@@ -108,12 +122,17 @@ export default function ForgotPasswordPage() {
           </form>
         )}
 
+        <p className="text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
+          Signed up with Google or GitHub? Use Continue with Google / GitHub — you may not have a
+          password.
+        </p>
+
         <div className="text-center">
           <Link
             href="/login"
             className="inline-flex items-center gap-1.5 text-xs text-violet-400 hover:underline"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to login
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Log in
           </Link>
         </div>
       </div>

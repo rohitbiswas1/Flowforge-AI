@@ -29,9 +29,15 @@ export default function TemplatesPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [category, setCategory] = React.useState('All');
   const [search, setSearch] = React.useState('');
+  const [highlightSlug, setHighlightSlug] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     document.title = 'Templates — FlowForge AI';
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const slug = params.get('highlight');
+      if (slug) setHighlightSlug(slug);
+    }
   }, []);
 
   const loadTemplates = React.useCallback(async () => {
@@ -45,7 +51,7 @@ export default function TemplatesPage() {
       const res = await fetchWithTimeout(
         `/api/backend/templates?${params.toString()}`,
         { cache: 'no-store' },
-        12000,
+        22000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load templates.'));
@@ -59,6 +65,14 @@ export default function TemplatesPage() {
       setLoading(false);
     }
   }, [category, search]);
+
+  React.useEffect(() => {
+    if (!highlightSlug || templates.length === 0) return;
+    const el = document.getElementById(`tpl-${highlightSlug}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightSlug, templates]);
 
   React.useEffect(() => {
     void loadTemplates();
@@ -138,27 +152,41 @@ export default function TemplatesPage() {
         />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {templates.map((tpl) => (
-            <Card key={tpl.id} className="flex flex-col justify-between p-5">
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <h2 className="text-sm font-medium">{tpl.title}</h2>
-                  <Badge>{tpl.category}</Badge>
+          {templates.map((tpl) => {
+            const highlighted = highlightSlug === tpl.slug;
+            return (
+              <Card
+                key={tpl.id}
+                id={`tpl-${tpl.slug}`}
+                className={`flex flex-col justify-between p-5 ${
+                  highlighted ? 'border-violet-500 ring-1 ring-violet-500/50' : ''
+                }`}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-sm font-medium">{tpl.title}</h2>
+                    <div className="flex items-center gap-1.5">
+                      {highlighted && <Badge tone="violet">Selected</Badge>}
+                      <Badge>{tpl.category}</Badge>
+                    </div>
+                  </div>
+                  <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                    {tpl.description}
+                  </p>
                 </div>
-                <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                  {tpl.description}
-                </p>
-              </div>
-              <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-3">
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  Requires: {tpl.requiredIntegrations.join(', ') || 'None'}
-                </span>
-                <Button size="sm" onClick={() => handleUseTemplate(tpl.id)}>
-                  <Plus className="h-3.5 w-3.5" /> Use template
-                </Button>
-              </div>
-            </Card>
-          ))}
+                <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-3">
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {tpl.requiredIntegrations.length > 0
+                      ? `Requires: ${tpl.requiredIntegrations.join(', ')}`
+                      : 'Requires: None'}
+                  </span>
+                  <Button size="sm" onClick={() => handleUseTemplate(tpl.id)}>
+                    <Plus className="h-3.5 w-3.5" /> Use template
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>

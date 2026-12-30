@@ -4,6 +4,8 @@ import * as React from 'react';
 import { useSession } from 'next-auth/react';
 import { fetchWithTimeout, readApiError } from '@/lib/fetch-with-timeout';
 
+export type GuideLanguage = 'en' | 'hi' | 'bn';
+
 export interface WorkspaceSummary {
   id: string;
   name: string;
@@ -23,6 +25,10 @@ interface AppContextValue {
   toggleTheme: () => void;
   sidebarCollapsed: boolean;
   toggleSidebar: () => void;
+  guideLang: GuideLanguage;
+  setGuideLang: (lang: GuideLanguage) => void;
+  breadcrumbLabels: Record<string, string>;
+  setBreadcrumbLabel: (segment: string, label: string | null) => void;
   workspaces: WorkspaceSummary[];
   activeWorkspace: WorkspaceSummary | null;
   setActiveWorkspaceId: (id: string) => void;
@@ -39,6 +45,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const { status } = useSession();
   const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const [guideLang, setGuideLangState] = React.useState<GuideLanguage>('en');
+  const [breadcrumbLabels, setBreadcrumbLabels] = React.useState<Record<string, string>>({});
   const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceIdState] = React.useState<string | null>(null);
   const [loadingWorkspaces, setLoadingWorkspaces] = React.useState(false);
@@ -59,6 +67,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (savedSidebar === 'true') {
       setSidebarCollapsed(true);
     }
+
+    const savedLang = localStorage.getItem('flowforge-guide-lang');
+    if (savedLang === 'en' || savedLang === 'hi' || savedLang === 'bn') {
+      setGuideLangState(savedLang);
+    }
+  }, []);
+
+  const setGuideLang = React.useCallback((lang: GuideLanguage) => {
+    setGuideLangState(lang);
+    localStorage.setItem('flowforge-guide-lang', lang);
+  }, []);
+
+  const setBreadcrumbLabel = React.useCallback((segment: string, label: string | null) => {
+    setBreadcrumbLabels((prev) => {
+      if (label === null) {
+        if (!(segment in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[segment];
+        return copy;
+      }
+      if (prev[segment] === label) return prev;
+      return { ...prev, [segment]: label };
+    });
   }, []);
 
   const toast = React.useCallback((title: string, tone: ToastItem['tone'] = 'default') => {
@@ -96,7 +127,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLoadingWorkspaces(true);
     setWorkspaceError(null);
     try {
-      const res = await fetchWithTimeout('/api/backend/workspaces', { cache: 'no-store' }, 12000);
+      const res = await fetchWithTimeout('/api/backend/workspaces', { cache: 'no-store' }, 22000);
       if (!res.ok) {
         const msg = await readApiError(res, 'Could not load your workspace. Please retry.');
         setWorkspaceError(msg);
@@ -147,6 +178,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         sidebarCollapsed,
         toggleSidebar,
+        guideLang,
+        setGuideLang,
+        breadcrumbLabels,
+        setBreadcrumbLabel,
         workspaces,
         activeWorkspace,
         setActiveWorkspaceId,

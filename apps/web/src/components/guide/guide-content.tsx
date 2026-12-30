@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   KeyRound,
@@ -12,24 +13,51 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import { useApp, type GuideLanguage } from '@/components/providers/app-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 
-type GuideLang = 'en' | 'hi' | 'bn';
-
-const LANG_LABELS: Record<GuideLang, string> = {
+const LANG_LABELS: Record<GuideLanguage, string> = {
   en: 'English',
   hi: 'हिन्दी',
   bn: 'বাংলা',
 };
 
+const TOC_ITEMS: Record<GuideLanguage, Array<{ id: string; label: string }>> = {
+  en: [
+    { id: 'getting-started', label: '1. Getting Started' },
+    { id: 'credentials', label: '2. Credentials' },
+    { id: 'running', label: '3. Running & Schedules' },
+    { id: 'doctor', label: '4. Workflow Doctor' },
+    { id: 'troubleshooting', label: '5. Common Fixes' },
+    { id: 'faq', label: '6. FAQ & Privacy' },
+  ],
+  hi: [
+    { id: 'getting-started', label: '1. शुरुआत' },
+    { id: 'credentials', label: '2. क्रेडेंशियल' },
+    { id: 'running', label: '3. चलाना व शेड्यूल' },
+    { id: 'doctor', label: '4. Workflow Doctor' },
+    { id: 'troubleshooting', label: '5. समस्या समाधान' },
+    { id: 'faq', label: '6. प्रश्नोत्तर' },
+  ],
+  bn: [
+    { id: 'getting-started', label: '১. শুরু করুন' },
+    { id: 'credentials', label: '২. ক্রেডেনশিয়াল' },
+    { id: 'running', label: '৩. চালানো ও শিডিউল' },
+    { id: 'doctor', label: '৪. Workflow Doctor' },
+    { id: 'troubleshooting', label: '৫. সমস্যার সমাধান' },
+    { id: 'faq', label: '৬. প্রশ্নোত্তর' },
+  ],
+};
+
 const COPY: Record<
-  GuideLang,
+  GuideLanguage,
   {
     title: string;
     subtitle: string;
     checklistTitle: string;
+    tocTitle: string;
     steps: Array<{ label: string; href: string; cta: string }>;
     sections: {
       gettingStarted: {
@@ -69,8 +97,9 @@ const COPY: Record<
   en: {
     title: 'How to Use FlowForge AI',
     subtitle:
-      'A simple step-by-step guide to building, connecting, and running your automations without writing code.',
+      'A clear step-by-step guide to creating, connecting, and running automations without writing code.',
     checklistTitle: 'Your First 3 Minutes',
+    tocTitle: 'Quick Jump',
     steps: [
       { label: '1. Connect your own account or API key', href: '/credentials', cta: 'Open Credentials' },
       { label: '2. Generate a workflow using plain English', href: '/workflows', cta: 'Open Workflows' },
@@ -80,11 +109,11 @@ const COPY: Record<
       gettingStarted: {
         title: '1. Getting Started',
         intro:
-          'When you sign up, FlowForge creates your own private workspace. Everything you build and every account you connect stays strictly inside your workspace.',
+          'When you create an account, FlowForge automatically creates your own private workspace. Everything you build and every account you connect stays isolated inside your workspace.',
         bullets: [
           'Go to Workflows → click "Generate with AI".',
-          'Describe what you want in plain English (or Hindi / Bengali).',
-          'Click "Approve & Open Editor" to review your workflow.',
+          'Describe what you want in plain English, Hindi, or Bengali.',
+          'FlowForge automatically opens your new draft in the visual workflow editor.',
         ],
         promptsTitle: 'Example Prompts You Can Try',
         prompts: [
@@ -95,58 +124,58 @@ const COPY: Record<
       credentials: {
         title: '2. Adding & Reconnecting Credentials',
         intro:
-          'Each user connects their own accounts. Credentials are encrypted with AES-256-GCM and never shared across workspaces.',
+          'Every user connects their own accounts. Credentials are encrypted with AES-256-GCM and never shared across workspaces.',
         items: [
           {
             name: 'Google Sheets',
-            how: 'Click Credentials → Connect Google Sheets → Sign in with Google and allow spreadsheet access.',
+            how: 'Click Credentials → Connect Google Sheets → Log in with Google and allow spreadsheet access.',
             why: 'Permission asked: Google Sheets (spreadsheets) so FlowForge can read, create tabs, append rows, and format tables for you.',
           },
           {
             name: 'Gmail',
-            how: 'Click Credentials → Connect Gmail → Sign in with Google and check the Gmail compose permission box.',
-            why: 'Permission asked: gmail.compose & gmail.readonly so FlowForge can create drafts or send approved emails on your behalf.',
+            how: 'Click Credentials → Connect Gmail → Log in with Google and check the Gmail permission box.',
+            why: 'Permission asked: gmail.compose & gmail.readonly so FlowForge can create drafts or read/summarize emails for your workflows.',
           },
           {
             name: 'GitHub',
-            how: 'Connect via GitHub OAuth or paste a Fine-Grained Personal Access Token from GitHub Settings → Developer settings.',
+            how: 'Connect via GitHub OAuth or paste a Personal Access Token from github.com/settings/tokens.',
             why: 'Allows reading repository issues, commits, or pull requests you have access to.',
           },
           {
-            name: 'Gemini API Key',
-            how: 'Get a key from Google AI Studio (aistudio.google.com/apikey) and paste it under Credentials → Gemini.',
-            why: 'Powers AI text summarization and workflow generation using your own quota.',
+            name: 'Gemini API Key (Optional)',
+            how: 'Use the built-in Default (Server) AI quota right away, or add your own key from aistudio.google.com/apikey.',
+            why: 'Adding your own free key removes the daily shared free limit.',
           },
         ],
         reconnectNote:
-          'If a token expires or permissions change, click "Reconnect" next to the credential on the Credentials page (or directly inside the workflow prompt) and approve access again.',
+          'If a token expires or permissions are missing, click "Reconnect" on the Credentials page (or directly inside the Run prompt) and approve access again.',
       },
       running: {
         title: '3. Running, Simulating & Scheduling',
-        intro: 'You can safely preview any workflow before it touches real data.',
+        intro: 'You can safely preview any workflow before it modifies external spreadsheets or sends messages.',
         items: [
           {
             mode: 'Simulate (Dry Run)',
-            desc: 'Tests every step using realistic sample data with zero external writes to Sheets, Gmail, or GitHub.',
+            desc: 'Tests every step with sample data and zero external writes to Sheets, Gmail, or GitHub.',
           },
           {
-            mode: 'Run Now',
-            desc: 'Executes the live workflow in the background queue. Open the bottom Logs drawer or Executions page to watch each step finish.',
+            mode: 'Run Workflow',
+            desc: 'Executes the live workflow in the background queue. Open Logs or Executions to watch each step complete.',
           },
           {
             mode: 'Activate Schedule',
-            desc: 'Turns on cron schedules (e.g. every morning at 08:00) in your selected timezone without duplicate runs.',
+            desc: 'Runs recurring schedules (such as every morning at 08:00) in your selected timezone.',
           },
         ],
       },
       doctor: {
         title: '4. Workflow Doctor & Automatic Self-Healing',
         intro:
-          'You never have to manually debug AI-generated mistakes. FlowForge checks and repairs common configuration issues automatically when workflows are generated, saved, simulated, or run.',
+          'FlowForge checks and fixes common setup mistakes automatically when workflows are generated, saved, simulated, or run.',
         bullets: [
-          'Fixes wrong field names (e.g. url → html_url), unquoted tab names with spaces, and broken expressions automatically.',
-          'Saves a version snapshot before applying Doctor repairs so you can undo anytime.',
-          'If an account needs re-consent or an API needs enabling, Doctor pauses and shows one clear Reconnect link instead of failing silently.',
+          'Fixes mismatched field names (such as url → html_url), unquoted tab names with spaces, and broken expressions automatically.',
+          'Saves a version snapshot before applying Doctor repairs so you can restore anytime.',
+          'When a workflow needs your own Spreadsheet ID or an account Reconnect, the Run dialog lists every required item clearly.',
         ],
       },
       commonProblems: {
@@ -154,7 +183,7 @@ const COPY: Record<
         items: [
           {
             problem: 'Expired or "Missing Scopes" credential',
-            fix: 'Open Credentials → click Reconnect on that account and make sure all permission checkboxes are checked.',
+            fix: 'Open Credentials → click Reconnect on that account and approve all requested permission checkboxes.',
             href: '/credentials',
             cta: 'Fix in Credentials',
           },
@@ -166,7 +195,7 @@ const COPY: Record<
           },
           {
             problem: 'Google API is not enabled in your Cloud project',
-            fix: 'Open Google Cloud Console → APIs & Services → Library and enable Google Sheets API or Gmail API for your OAuth client.',
+            fix: 'Open Google Cloud Console → APIs & Services → Library and enable Google Sheets API or Gmail API.',
             href: 'https://console.cloud.google.com/apis/library',
             cta: 'Open Cloud Console',
           },
@@ -174,7 +203,7 @@ const COPY: Record<
             problem: 'Gemini model busy (503 high demand)',
             fix: 'FlowForge automatically retries up to 3 times and switches to an available fallback model.',
             href: '/workflows',
-            cta: 'Back to Workflows',
+            cta: 'Open Workflows',
           },
         ],
       },
@@ -183,15 +212,15 @@ const COPY: Record<
         items: [
           {
             q: 'Are my API keys and Google tokens visible to other users?',
-            a: 'No. Every credential is encrypted at rest using AES-256-GCM, scoped strictly to your workspace, and redacted from all logs and responses.',
+            a: 'No. Every credential is encrypted with AES-256-GCM, isolated to your workspace, and redacted from logs and responses.',
           },
           {
             q: 'Will running the same GitHub → Sheets workflow twice create duplicate rows?',
-            a: 'No. Deduplication checks your configured key (e.g. html_url) and row contents so existing issues and headers are never duplicated.',
+            a: 'No. Deduplication checks your configured unique column (such as html_url) and row contents so headers and existing rows are never duplicated.',
           },
           {
             q: 'Where can I read the Privacy Policy and Terms?',
-            a: 'View our Privacy Policy (/privacy) and Terms of Service (/terms) anytime from the footer or Settings.',
+            a: 'View our Privacy Policy (/privacy) and Terms of Service (/terms) anytime from the footer or login page.',
           },
         ],
       },
@@ -201,6 +230,7 @@ const COPY: Record<
     title: 'FlowForge AI उपयोग गाइड',
     subtitle: 'बिना कोड लिखे अपने वर्कफ़्लो बनाने, अकाउंट जोड़ने और चलाने की आसान गाइड।',
     checklistTitle: 'शुरुआती 3 कदम',
+    tocTitle: 'विषय सूची',
     steps: [
       { label: '1. अपना अकाउंट या API कुंजी जोड़ें', href: '/credentials', cta: 'Credentials खोलें' },
       { label: '2. AI से पहला वर्कफ़्लो बनाएं', href: '/workflows', cta: 'Workflows खोलें' },
@@ -209,11 +239,11 @@ const COPY: Record<
     sections: {
       gettingStarted: {
         title: '1. शुरुआत करें',
-        intro: 'साइन-अप करते ही आपका निजी वर्कस्पेस बनता है। आपके सभी डेटा और क्रेडेंशियल केवल आपके वर्कस्पेस में सुरक्षित रहते हैं।',
+        intro: 'अकाउंट बनाते ही आपका निजी वर्कस्पेस बनता है। आपके सभी डेटा और क्रेडेंशियल केवल आपके वर्कस्पेस में सुरक्षित रहते हैं।',
         bullets: [
           'Workflows में जाएं और "Generate with AI" चुनें।',
           'सरल भाषा में लिखें कि आप क्या ऑटोमेट करना चाहते हैं।',
-          '"Approve & Open Editor" दबाकर वर्कफ़्लो देखें।',
+          'जेनरेट होते ही आपका वर्कफ़्लो सीधे एडिटर में खुल जाएगा।',
         ],
         promptsTitle: 'उदाहरण प्रॉम्प्ट',
         prompts: [
@@ -232,8 +262,8 @@ const COPY: Record<
           },
           {
             name: 'Gmail',
-            how: 'Credentials → Connect Gmail चुनें और Gmail compose अनुमति बॉक्स को टिक करें।',
-            why: 'सुरक्षित ईमेल ड्राफ्ट बनाने या अनुमोदित ईमेल भेजने के लिए।',
+            how: 'Credentials → Connect Gmail चुनें और Gmail अनुमति बॉक्स को टिक करें।',
+            why: 'सुरक्षित ईमेल ड्राफ्ट बनाने या सारांश तैयार करने के लिए।',
           },
           {
             name: 'GitHub व Gemini',
@@ -248,7 +278,7 @@ const COPY: Record<
         intro: 'लाइव चलाने से पहले Simulate से सुरक्षित परीक्षण कर सकते हैं।',
         items: [
           { mode: 'Simulate', desc: 'बिना असली डेटा बदले सभी चरणों की जांच करता है।' },
-          { mode: 'Run', desc: 'बैकग्राउंड कतार में लाइव वर्कफ़्लो चलाता है और लॉग दिखाता है।' },
+          { mode: 'Run Workflow', desc: 'बैकग्राउंड कतार में लाइव वर्कफ़्लो चलाता है और लॉग दिखाता है।' },
           { mode: 'Activate', desc: 'आपके टाइमज़ोन के अनुसार तय समय पर ऑटोमैटिक चलता है।' },
         ],
       },
@@ -292,6 +322,7 @@ const COPY: Record<
     title: 'FlowForge AI ব্যবহার নির্দেশিকা',
     subtitle: 'কোনো কোড ছাড়াই সহজে অটোমেশন তৈরি, কানেক্ট এবং চালানোর গাইড।',
     checklistTitle: 'প্রথম ৩টি ধাপ',
+    tocTitle: 'দ্রুত নেভিগেশন',
     steps: [
       { label: '১. আপনার অ্যাকাউন্ট বা API কী যোগ করুন', href: '/credentials', cta: 'Credentials খুলুন' },
       { label: '২. AI দিয়ে প্রথম ওয়ার্কফ্লো তৈরি করুন', href: '/workflows', cta: 'Workflows খুলুন' },
@@ -300,11 +331,11 @@ const COPY: Record<
     sections: {
       gettingStarted: {
         title: '১. শুরু করুন',
-        intro: 'সাইন-আপ করার সাথে সাথে আপনার ব্যক্তিগত ওয়ার্কস্পেস তৈরি হয়। আপনার সব ডেটা ও ক্রেডেনশিয়াল শুধু আপনার ওয়ার্কস্পেসেই সুরক্ষিত থাকে।',
+        intro: 'অ্যাকাউন্ট তৈরি করার সাথে সাথে আপনার ব্যক্তিগত ওয়ার্কস্পেস তৈরি হয়। আপনার সব ডেটা ও ক্রেডেনশিয়াল শুধু আপনার ওয়ার্কস্পেসেই সুরক্ষিত থাকে।',
         bullets: [
           'Workflows-এ গিয়ে "Generate with AI" বাটনে ক্লিক করুন।',
           'সহজ ভাষায় লিখুন আপনি কী অটোমেট করতে চান।',
-          '"Approve & Open Editor" ক্লিক করে ওয়ার্কফ্লো দেখুন।',
+          'তৈরি হওয়ার পর সরাসরি এডিটরে ওয়ার্কফ্লোটি খুলে যাবে।',
         ],
         promptsTitle: 'উদাহরণ প্রম্পট',
         prompts: [
@@ -323,8 +354,8 @@ const COPY: Record<
           },
           {
             name: 'Gmail',
-            how: 'Credentials → Connect Gmail বেছে নিন এবং Gmail compose অনুমতি চেকবক্সে টিক দিন।',
-            why: 'ড্রাফট তৈরি বা অনুমোদিত ইমেল পাঠানোর জন্য।',
+            how: 'Credentials → Connect Gmail বেছে নিন এবং Gmail অনুমতি চেকবক্সে টিক দিন।',
+            why: 'ড্রাফট তৈরি বা ইমেল সারাংশ তৈরির জন্য।',
           },
           {
             name: 'GitHub ও Gemini',
@@ -339,7 +370,7 @@ const COPY: Record<
         intro: 'লাইভ রান করার আগে Simulate দিয়ে নিরাপদে পরীক্ষা করতে পারেন।',
         items: [
           { mode: 'Simulate', desc: 'কোনো বাইরের পরিবর্তন ছাড়াই প্রতিটি ধাপ পরীক্ষা করে।' },
-          { mode: 'Run', desc: 'ব্যাকগ্রাউন্ড কিউতে ওয়ার্কফ্লো চালায় ও লগ দেখায়।' },
+          { mode: 'Run Workflow', desc: 'ব্যাকগ্রাউন্ড কিউতে ওয়ার্কফ্লো চালায় ও লগ দেখায়।' },
           { mode: 'Activate', desc: 'আপনার টাইমজোন অনুযায়ী নির্ধারিত সময়ে স্বয়ংক্রিয়ভাবে চলে।' },
         ],
       },
@@ -381,12 +412,18 @@ const COPY: Record<
   },
 };
 
-export default function GuidePage() {
-  const [lang, setLang] = React.useState<GuideLang>('en');
-  const t = COPY[lang];
+export function GuideContent({ isSignedIn }: { isSignedIn: boolean }) {
+  const { guideLang, setGuideLang } = useApp();
+  const t = COPY[guideLang];
+  const toc = TOC_ITEMS[guideLang];
 
   React.useEffect(() => {
-    document.title = 'How to Use — FlowForge AI';
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const id = window.location.hash.slice(1);
+    const el = document.getElementById(id);
+    if (el) {
+      setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    }
   }, []);
 
   return (
@@ -394,18 +431,28 @@ export default function GuidePage() {
       {/* Header + Language Toggle */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <Badge tone="violet">Guide</Badge>
+          <div className="flex items-center gap-2">
+            <Badge tone="violet">How to Use</Badge>
+            <Link
+              href={isSignedIn ? '/dashboard' : '/'}
+              className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {isSignedIn ? 'Back to Dashboard' : 'Back to Home'}
+            </Link>
+          </div>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight">{t.title}</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">{t.subtitle}</p>
         </div>
+
         <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1">
-          {(['en', 'hi', 'bn'] as GuideLang[]).map((code) => (
+          {(['en', 'hi', 'bn'] as GuideLanguage[]).map((code) => (
             <button
               key={code}
               type="button"
-              onClick={() => setLang(code)}
+              onClick={() => setGuideLang(code)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                lang === code
+                guideLang === code
                   ? 'bg-violet-500 text-white'
                   : 'text-[var(--text-muted)] hover:text-[var(--text)]'
               }`}
@@ -415,6 +462,24 @@ export default function GuidePage() {
           ))}
         </div>
       </div>
+
+      {/* Table of Contents */}
+      <Card className="p-4">
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+          {t.tocTitle}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {toc.map((item) => (
+            <a
+              key={item.id}
+              href={`#${item.id}`}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs text-[var(--text)] hover:border-violet-500/40 hover:text-violet-400"
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
+      </Card>
 
       {/* First-Run Checklist */}
       <Card className="p-5">
@@ -426,7 +491,7 @@ export default function GuidePage() {
           {t.steps.map((step) => (
             <Link
               key={step.href}
-              href={step.href}
+              href={isSignedIn ? step.href : `/login?callbackUrl=${encodeURIComponent(step.href)}`}
               className="flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3.5 text-xs transition-colors hover:border-violet-500/40"
             >
               <span className="font-medium">{step.label}</span>
@@ -441,168 +506,176 @@ export default function GuidePage() {
       {/* Section 1: Getting Started */}
       <section id="getting-started" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-violet-400" />
-          <h2 className="text-base font-semibold">{t.sections.gettingStarted.title}</h2>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          {t.sections.gettingStarted.intro}
-        </p>
-        <ul className="list-disc space-y-1.5 pl-5 text-xs text-[var(--text)]">
-          {t.sections.gettingStarted.bullets.map((b) => (
-            <li key={b}>{b}</li>
-          ))}
-        </ul>
-        <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-            {t.sections.gettingStarted.promptsTitle}
-          </p>
-          <div className="space-y-2">
-            {t.sections.gettingStarted.prompts.map((p) => (
-              <p key={p} className="rounded bg-[var(--surface)] px-2.5 py-2 font-mono text-[11px]">
-                {p}
-              </p>
-            ))}
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-violet-400" />
+            <h2 className="text-base font-semibold">{t.sections.gettingStarted.title}</h2>
           </div>
-        </div>
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            {t.sections.gettingStarted.intro}
+          </p>
+          <ul className="list-disc space-y-1.5 pl-5 text-xs text-[var(--text)]">
+            {t.sections.gettingStarted.bullets.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              {t.sections.gettingStarted.promptsTitle}
+            </p>
+            <div className="space-y-2">
+              {t.sections.gettingStarted.prompts.map((p) => (
+                <p key={p} className="rounded bg-[var(--surface)] px-2.5 py-2 font-mono text-[11px]">
+                  {p}
+                </p>
+              ))}
+            </div>
+          </div>
         </Card>
       </section>
 
       {/* Section 2: Credentials */}
       <section id="credentials" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-amber-400" />
-          <h2 className="text-base font-semibold">{t.sections.credentials.title}</h2>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          {t.sections.credentials.intro}
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {t.sections.credentials.items.map((item) => (
-            <div
-              key={item.name}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
-            >
-              <p className="font-semibold">{item.name}</p>
-              <p className="mt-1 text-[var(--text)]">{item.how}</p>
-              <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">{item.why}</p>
-            </div>
-          ))}
-        </div>
-        <p className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-          {t.sections.credentials.reconnectNote}
-        </p>
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-amber-400" />
+            <h2 className="text-base font-semibold">{t.sections.credentials.title}</h2>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            {t.sections.credentials.intro}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {t.sections.credentials.items.map((item) => (
+              <div
+                key={item.name}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
+              >
+                <p className="font-semibold">{item.name}</p>
+                <p className="mt-1 text-[var(--text)]">{item.how}</p>
+                <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">{item.why}</p>
+              </div>
+            ))}
+          </div>
+          <p className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+            {t.sections.credentials.reconnectNote}
+          </p>
         </Card>
       </section>
 
       {/* Section 3: Running Workflows */}
       <section id="running" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <Play className="h-4 w-4 text-emerald-400" />
-          <h2 className="text-base font-semibold">{t.sections.running.title}</h2>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          {t.sections.running.intro}
-        </p>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {t.sections.running.items.map((item) => (
-            <div
-              key={item.mode}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
-            >
-              <p className="font-semibold">{item.mode}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{item.desc}</p>
-            </div>
-          ))}
-        </div>
+          <div className="flex items-center gap-2">
+            <Play className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-base font-semibold">{t.sections.running.title}</h2>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            {t.sections.running.intro}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {t.sections.running.items.map((item) => (
+              <div
+                key={item.mode}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
+              >
+                <p className="font-semibold">{item.mode}</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{item.desc}</p>
+              </div>
+            ))}
+          </div>
         </Card>
       </section>
 
       {/* Section 4: Workflow Doctor */}
       <section id="doctor" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <Wrench className="h-4 w-4 text-sky-400" />
-          <h2 className="text-base font-semibold">{t.sections.doctor.title}</h2>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          {t.sections.doctor.intro}
-        </p>
-        <ul className="list-disc space-y-1.5 pl-5 text-xs">
-          {t.sections.doctor.bullets.map((b) => (
-            <li key={b}>{b}</li>
-          ))}
-        </ul>
+          <div className="flex items-center gap-2">
+            <Wrench className="h-4 w-4 text-sky-400" />
+            <h2 className="text-base font-semibold">{t.sections.doctor.title}</h2>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            {t.sections.doctor.intro}
+          </p>
+          <ul className="list-disc space-y-1.5 pl-5 text-xs">
+            {t.sections.doctor.bullets.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
         </Card>
       </section>
 
       {/* Section 5: Common Problems */}
       <section id="troubleshooting" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-rose-400" />
-          <h2 className="text-base font-semibold">{t.sections.commonProblems.title}</h2>
-        </div>
-        <div className="space-y-2.5">
-          {t.sections.commonProblems.items.map((item) => {
-            const isExternal = item.href.startsWith('http');
-            return (
-              <div
-                key={item.problem}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold">{item.problem}</p>
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{item.fix}</p>
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-400" />
+            <h2 className="text-base font-semibold">{t.sections.commonProblems.title}</h2>
+          </div>
+          <div className="space-y-2.5">
+            {t.sections.commonProblems.items.map((item) => {
+              const isExternal = item.href.startsWith('http');
+              const targetHref = isExternal
+                ? item.href
+                : isSignedIn
+                  ? item.href
+                  : `/login?callbackUrl=${encodeURIComponent(item.href)}`;
+              return (
+                <div
+                  key={item.problem}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold">{item.problem}</p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{item.fix}</p>
+                  </div>
+                  {isExternal ? (
+                    <a href={targetHref} target="_blank" rel="noreferrer">
+                      <Button size="sm" variant="outline">
+                        {item.cta}
+                      </Button>
+                    </a>
+                  ) : (
+                    <Link href={targetHref}>
+                      <Button size="sm" variant="outline">
+                        {item.cta}
+                      </Button>
+                    </Link>
+                  )}
                 </div>
-                {isExternal ? (
-                  <a href={item.href} target="_blank" rel="noreferrer">
-                    <Button size="sm" variant="outline">
-                      {item.cta}
-                    </Button>
-                  </a>
-                ) : (
-                  <Link href={item.href}>
-                    <Button size="sm" variant="outline">
-                      {item.cta}
-                    </Button>
-                  </Link>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
         </Card>
       </section>
 
       {/* Section 6: FAQ & Privacy */}
       <section id="faq" className="scroll-mt-20">
         <Card className="space-y-3 p-5">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          <h2 className="text-base font-semibold">{t.sections.faq.title}</h2>
-        </div>
-        <div className="space-y-3">
-          {t.sections.faq.items.map((item) => (
-            <div key={item.q} className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs">
-              <p className="font-semibold">{item.q}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{item.a}</p>
-            </div>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-4 pt-1 text-xs">
-          <Link href="/privacy" className="text-violet-400 hover:underline">
-            Privacy Policy
-          </Link>
-          <Link href="/terms" className="text-violet-400 hover:underline">
-            Terms of Service
-          </Link>
-          <Link href="/docs" className="text-violet-400 hover:underline">
-            Technical Reference
-          </Link>
-        </div>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-base font-semibold">{t.sections.faq.title}</h2>
+          </div>
+          <div className="space-y-3">
+            {t.sections.faq.items.map((item) => (
+              <div
+                key={item.q}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs"
+              >
+                <p className="font-semibold">{item.q}</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{item.a}</p>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-4 pt-1 text-xs">
+            <Link href="/privacy" className="text-violet-400 hover:underline">
+              Privacy Policy
+            </Link>
+            <Link href="/terms" className="text-violet-400 hover:underline">
+              Terms of Service
+            </Link>
+            <Link href={isSignedIn ? '/dashboard' : '/'} className="text-violet-400 hover:underline">
+              {isSignedIn ? 'Back to Dashboard' : 'Back to Home'}
+            </Link>
+          </div>
         </Card>
       </section>
     </div>

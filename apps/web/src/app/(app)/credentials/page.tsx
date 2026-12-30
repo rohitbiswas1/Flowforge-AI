@@ -143,7 +143,7 @@ export default function CredentialsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/credentials`,
         { cache: 'no-store' },
-        12000,
+        22000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load credentials.'));

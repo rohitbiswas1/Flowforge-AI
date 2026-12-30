@@ -8,7 +8,6 @@ import {
   Activity,
   BarChart3,
   Bell,
-  BookOpen,
   ChevronsUpDown,
   Command,
   HelpCircle,
@@ -34,17 +33,66 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 
 const NAV_ITEMS = [
-  { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
-  { href: '/workflows', label: 'Workflows', icon: Workflow },
-  { href: '/executions', label: 'Executions', icon: Activity },
-  { href: '/templates', label: 'Templates', icon: LayoutTemplate },
-  { href: '/integrations', label: 'Integrations', icon: Plug },
-  { href: '/credentials', label: 'Credentials', icon: KeyRound },
-  { href: '/analytics', label: 'Analytics', icon: BarChart3 },
-  { href: '/guide', label: 'How to Use', icon: HelpCircle },
-  { href: '/settings', label: 'Settings', icon: Settings },
-  { href: '/docs', label: 'Help Center', icon: BookOpen },
-];
+  { href: '/dashboard', key: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { href: '/workflows', key: 'workflows', label: 'Workflows', icon: Workflow },
+  { href: '/executions', key: 'executions', label: 'Executions', icon: Activity },
+  { href: '/templates', key: 'templates', label: 'Templates', icon: LayoutTemplate },
+  { href: '/integrations', key: 'integrations', label: 'Integrations', icon: Plug },
+  { href: '/credentials', key: 'credentials', label: 'Credentials', icon: KeyRound },
+  { href: '/analytics', key: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { href: '/guide', key: 'guide', label: 'How to Use', icon: HelpCircle },
+  { href: '/settings', key: 'settings', label: 'Settings', icon: Settings },
+] as const;
+
+const SIDEBAR_I18N: Record<'en' | 'hi' | 'bn', Record<string, string>> = {
+  en: {
+    overview: 'Overview',
+    workflows: 'Workflows',
+    executions: 'Executions',
+    templates: 'Templates',
+    integrations: 'Integrations',
+    credentials: 'Credentials',
+    analytics: 'Analytics',
+    guide: 'How to Use',
+    settings: 'Settings',
+    lightTheme: 'Light theme',
+    darkTheme: 'Dark theme',
+    helpSupport: 'How to Use',
+    logout: 'Log out',
+  },
+  hi: {
+    overview: 'डैशबोर्ड',
+    workflows: 'वर्कफ़्लो',
+    executions: 'निष्पादन',
+    templates: 'टेम्पलेट्स',
+    integrations: 'इंटीग्रेशन',
+    credentials: 'क्रेडेंशियल्स',
+    analytics: 'एनालिटिक्स',
+    guide: 'उपयोग गाइड',
+    settings: 'सेटिंग्स',
+    lightTheme: 'लाइट थीम',
+    darkTheme: 'डार्क थीम',
+    helpSupport: 'सहायता व गाइड',
+    logout: 'लॉग आउट',
+  },
+  bn: {
+    overview: 'ওভারভিউ',
+    workflows: 'ওয়ার্কফ্লো',
+    executions: 'এক্সিকিউশন',
+    templates: 'টেমপ্লেট',
+    integrations: 'ইন্টিগ্রেশন',
+    credentials: 'ক্রেডেনশিয়াল',
+    analytics: 'অ্যানালিটিক্স',
+    guide: 'ব্যবহার নির্দেশিকা',
+    settings: 'সেটিংস',
+    lightTheme: 'লাইট থিম',
+    darkTheme: 'ডার্ক থিম',
+    helpSupport: 'সহায়তা ও গাইড',
+    logout: 'লগ আউট',
+  },
+};
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -55,6 +103,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     toggleTheme,
     sidebarCollapsed,
     toggleSidebar,
+    guideLang,
+    breadcrumbLabels,
     workspaces,
     activeWorkspace,
     setActiveWorkspaceId,
@@ -63,6 +113,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     workspaceError,
     toast,
   } = useApp();
+
+  const labels = pathname === '/guide' || pathname === '/docs' ? SIDEBAR_I18N[guideLang] : SIDEBAR_I18N.en;
 
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [wsMenuOpen, setWsMenuOpen] = React.useState(false);
@@ -143,11 +195,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const breadcrumbs = React.useMemo(() => {
     const parts = pathname.split('/').filter(Boolean);
-    return parts.map((part, idx) => ({
-      label: part.charAt(0).toUpperCase() + part.slice(1),
-      href: `/${parts.slice(0, idx + 1).join('/')}`,
-    }));
-  }, [pathname]);
+    const items: Array<{ label: string; href: string }> = [];
+    parts.forEach((part, idx) => {
+      const href = `/${parts.slice(0, idx + 1).join('/')}`;
+      if (UUID_REGEX.test(part)) {
+        const mapped = breadcrumbLabels[part];
+        if (mapped) {
+          items.push({ label: mapped, href: `/${parts.slice(0, idx + 1).join('/')}/editor` });
+        }
+        return;
+      }
+      const friendly = part === 'guide' || part === 'docs' ? 'How to Use' : part.charAt(0).toUpperCase() + part.slice(1);
+      items.push({ label: friendly, href });
+    });
+    return items;
+  }, [pathname, breadcrumbLabels]);
 
   const filteredCommands = React.useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
@@ -329,12 +391,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {NAV_ITEMS.map((item) => {
             const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
             const Icon = item.icon;
+            const navLabel = labels[item.key] ?? item.label;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                title={sidebarCollapsed ? item.label : undefined}
+                title={sidebarCollapsed ? navLabel : undefined}
                 className={`flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
                   active
                     ? 'bg-violet-500/10 text-violet-400'
@@ -342,7 +405,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                {(!sidebarCollapsed || mobileOpen) && <span className="truncate">{item.label}</span>}
+                {(!sidebarCollapsed || mobileOpen) && <span className="truncate">{navLabel}</span>}
               </Link>
             );
           })}
@@ -362,7 +425,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Moon className="h-4 w-4 shrink-0" />
             )}
             {(!sidebarCollapsed || mobileOpen) && (
-              <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+              <span>{theme === 'dark' ? labels.lightTheme : labels.darkTheme}</span>
             )}
           </button>
 
@@ -372,7 +435,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
           >
             <HelpCircle className="h-4 w-4 shrink-0" />
-            {(!sidebarCollapsed || mobileOpen) && <span>Help &amp; support</span>}
+            {(!sidebarCollapsed || mobileOpen) && <span>{labels.helpSupport}</span>}
           </Link>
 
           {(!sidebarCollapsed || mobileOpen) && session?.user && (
@@ -386,11 +449,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => signOut({ callbackUrl: '/login' })}
             aria-label="Log out"
-            title="Log out"
+            title={labels.logout}
             className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            {(!sidebarCollapsed || mobileOpen) && <span>Log out</span>}
+            {(!sidebarCollapsed || mobileOpen) && <span>{labels.logout}</span>}
           </button>
         </div>
       </aside>

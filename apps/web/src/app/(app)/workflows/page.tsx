@@ -87,7 +87,7 @@ export default function WorkflowsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/workflows?${params.toString()}`,
         { cache: 'no-store' },
-        12000,
+        22000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load workflows.'));

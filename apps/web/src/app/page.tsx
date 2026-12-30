@@ -20,21 +20,48 @@ const PREVIEW_STEPS = [
   { label: 'Append Google Sheet', detail: 'Auto-formatted headers, wrapped rows & dedupe', category: 'Output' },
 ];
 
-const EXAMPLES = [
+const LANDING_TEMPLATES = [
   {
-    title: 'Daily GitHub Issues to Sheets',
+    slug: 'ai-email-summarizer',
+    title: 'Daily Email Summary',
+    category: 'Email',
     description:
-      'Collect open issues every morning and save formatted, duplicate-free rows with clickable links.',
+      'Search unread Gmail messages each morning, summarize action items with Gemini AI, and save a clean digest.',
   },
   {
-    title: 'Website Availability Monitor',
+    slug: 'github-issue-tracker',
+    title: 'GitHub Issue Tracker',
+    category: 'Developer tools',
     description:
-      'Check important web links on a schedule and alert you when any page returns an error.',
+      'Fetch open repository issues from GitHub, filter matching items, and save a structured report.',
   },
   {
-    title: 'Email & Summary Assistant',
+    slug: 'github-to-google-sheets',
+    title: 'Google Sheets Sync',
+    category: 'Data processing',
     description:
-      'Fetch updates from your tools, summarize key highlights with AI, and prepare a Gmail draft.',
+      'Collect GitHub issues on a schedule and save formatted, duplicate-free rows with clickable links.',
+  },
+  {
+    slug: 'daily-telegram-report',
+    title: 'Telegram Alert Bot',
+    category: 'Productivity',
+    description:
+      'Fetch JSON updates from an API endpoint and send formatted alerts straight to a Telegram chat.',
+  },
+  {
+    slug: 'webhook-event-processor',
+    title: 'Webhook Processor',
+    category: 'Developer tools',
+    description:
+      'Receive inbound webhook events, evaluate If/Else conditions, and store verified payloads.',
+  },
+  {
+    slug: 'ai-email-draft-assistant',
+    title: 'AI Email Draft Assistant',
+    category: 'AI automation',
+    description:
+      'Generate a polished email reply with Gemini AI and save it as a Gmail draft for review.',
   },
 ];
 
@@ -52,8 +79,11 @@ export default function LandingPage() {
           </Link>
 
           <nav className="flex items-center gap-5 text-xs font-medium text-[var(--text-muted)]">
-            <Link href="/docs" className="hover:text-[var(--text)]">
-              Help Guide
+            <Link href="/#templates" className="hidden hover:text-[var(--text)] sm:inline">
+              Templates
+            </Link>
+            <Link href="/guide" className="hover:text-[var(--text)]">
+              How to Use
             </Link>
             <Link href="/login" className="hover:text-[var(--text)]">
               Log in
@@ -62,7 +92,7 @@ export default function LandingPage() {
               href="/register"
               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
             >
-              Get Started <ArrowRight className="h-3.5 w-3.5" />
+              Create account <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </nav>
         </div>
@@ -90,7 +120,7 @@ export default function LandingPage() {
                   href="/register"
                   className="inline-flex h-10 items-center gap-2 rounded-md bg-violet-600 px-5 text-sm font-medium text-white hover:bg-violet-500"
                 >
-                  Get Started <ArrowRight className="h-4 w-4" />
+                  Create account <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
                   href="/login"
@@ -99,10 +129,10 @@ export default function LandingPage() {
                   Log in
                 </Link>
                 <Link
-                  href="/docs"
+                  href="/guide"
                   className="inline-flex h-10 items-center gap-1.5 px-3 text-sm text-[var(--text-muted)] hover:text-[var(--text)]"
                 >
-                  <BookOpen className="h-4 w-4" /> Help Guide
+                  <BookOpen className="h-4 w-4" /> How to Use
                 </Link>
               </div>
             </div>
@@ -144,7 +174,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* Product Explanation & Features */}
+        {/* Features */}
         <section className="border-t border-[var(--border)] py-14">
           <div className="mb-8 max-w-2xl">
             <h2 className="text-2xl font-semibold tracking-tight">Built for reliability and control</h2>
@@ -181,20 +211,44 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* Real-world Examples */}
-        <section className="border-t border-[var(--border)] py-14">
-          <h2 className="mb-6 text-xl font-semibold tracking-tight">Popular automations</h2>
-          <div className="grid gap-4 sm:grid-cols-3">
-            {EXAMPLES.map((ex) => (
-              <div
-                key={ex.title}
-                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5"
+        {/* Starter Templates (#templates) */}
+        <section id="templates" className="scroll-mt-20 border-t border-[var(--border)] py-14">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-semibold tracking-tight">Ready-to-use templates</h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                Pick any starter blueprint to create a working draft workflow in one click.
+              </p>
+            </div>
+            <Link
+              href="/templates"
+              className="inline-flex items-center gap-1 text-xs font-medium text-violet-400 hover:underline"
+            >
+              Browse all templates <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {LANDING_TEMPLATES.map((tpl) => (
+              <Link
+                key={tpl.slug}
+                href={`/templates?highlight=${encodeURIComponent(tpl.slug)}`}
+                className="group flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-violet-500/50"
               >
-                <h3 className="text-sm font-medium">{ex.title}</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                  {ex.description}
-                </p>
-              </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium group-hover:text-violet-400">{tpl.title}</h3>
+                    <span className="rounded bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+                      {tpl.category}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+                    {tpl.description}
+                  </p>
+                </div>
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-violet-400">
+                  Use template <ArrowRight className="h-3.5 w-3.5" />
+                </span>
+              </Link>
             ))}
           </div>
         </section>
@@ -237,10 +291,10 @@ export default function LandingPage() {
             </p>
             <div className="mt-4">
               <Link
-                href="/docs"
+                href="/guide"
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-400 hover:underline"
               >
-                Read the step-by-step user guide <ArrowRight className="h-3.5 w-3.5" />
+                Read the step-by-step How to Use guide <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>
           </div>
@@ -249,12 +303,10 @@ export default function LandingPage() {
 
       <footer className="border-t border-[var(--border)] py-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 text-xs text-[var(--text-muted)]">
-          <span>
-            {APP_INFO.name} — {APP_INFO.tagline}
-          </span>
+          <span>{`${APP_INFO.name} — ${APP_INFO.tagline}`}</span>
           <div className="flex items-center gap-4">
-            <Link href="/docs" className="hover:text-[var(--text)]">
-              Help Guide
+            <Link href="/guide" className="hover:text-[var(--text)]">
+              How to Use
             </Link>
             <Link href="/privacy" className="hover:text-[var(--text)]">
               Privacy
@@ -266,7 +318,7 @@ export default function LandingPage() {
               Log in
             </Link>
             <Link href="/register" className="hover:text-[var(--text)]">
-              Register
+              Create account
             </Link>
           </div>
         </div>

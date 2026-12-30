@@ -3,13 +3,15 @@ import * as React from 'react';
 export function Card({
   children,
   className = '',
-}: {
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
   children: React.ReactNode;
   className?: string;
 }) {
   return (
     <div
       className={`rounded-lg border border-[var(--border)] bg-[var(--surface)] ${className}`}
+      {...props}
     >
       {children}
     </div>

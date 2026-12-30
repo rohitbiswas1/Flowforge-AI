@@ -3,6 +3,7 @@ import { prisma, WorkflowStatus, WorkspaceRole, type Prisma } from '@flowforge/d
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
+import { ensureOfficialTemplatesSeeded } from '../services/official-templates.js';
 
 export function createTemplatesRouter(
   requireAuth: (req: Request, res: Response, next: NextFunction) => Promise<void>,
@@ -11,6 +12,7 @@ export function createTemplatesRouter(
 
   router.get('/', requireAuth, async (req, res, next) => {
     try {
+      await ensureOfficialTemplatesSeeded();
       const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
       const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
@@ -43,6 +45,7 @@ export function createTemplatesRouter(
     requireWorkspaceRole(WorkspaceRole.EDITOR),
     async (req, res, next) => {
       try {
+        await ensureOfficialTemplatesSeeded();
         const template = await prisma.template.findUnique({
           where: { id: req.params.templateId as string },
         });

@@ -27,6 +27,15 @@ export default function ResetPasswordPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (
+      password.length < 8 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/[0-9]/.test(password)
+    ) {
+      setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
@@ -84,11 +93,11 @@ export default function ResetPasswordPage() {
               <span>Your password has been updated. You can now log in.</span>
             </div>
             <Link href="/login">
-              <Button className="w-full">Go to login</Button>
+              <Button className="w-full">Go to Log in</Button>
             </Link>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="new-password" className="block text-xs font-medium text-[var(--text-muted)]">
                 New Password
@@ -140,7 +149,7 @@ export default function ResetPasswordPage() {
             href="/login"
             className="inline-flex items-center gap-1.5 text-xs text-violet-400 hover:underline"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to login
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Log in
           </Link>
         </div>
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Copy, KeyRound, Trash2 } from 'lucide-react';
+import { Copy, KeyRound, Trash2, X } from 'lucide-react';
 import {
   extractMappableFields,
   getFieldMappingRule,
@@ -41,11 +41,22 @@ function describeCron(cron: string): string {
   return `Cron: ${cron}`;
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+  google_sheets: 'Google Sheets',
+  gmail: 'Gmail',
+  github: 'GitHub',
+  gemini: 'Google Gemini',
+  telegram: 'Telegram',
+  http_api: 'HTTP API',
+};
+
 export function NodeInspector({
   node,
   credentials,
   upstreamSamples = [],
   readOnly,
+  collapsed = false,
+  onClosePanel,
   onChangeLabel,
   onChangeConfig,
   onChangeCredential,
@@ -57,6 +68,8 @@ export function NodeInspector({
   credentials: CredentialOption[];
   upstreamSamples?: Array<{ nodeId: string; label: string; nodeType: string; sample: unknown }>;
   readOnly: boolean;
+  collapsed?: boolean;
+  onClosePanel?: () => void;
   onChangeLabel: (nodeId: string, label: string) => void;
   onChangeConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
   onChangeCredential: (nodeId: string, credentialId: string | undefined) => void;
@@ -78,9 +91,12 @@ export function NodeInspector({
     setTargetFieldName('');
     setMappingWarning(null);
   }, [node?.id]);
+  if (collapsed) {
+    return null;
+  }
   if (!node) {
     return (
-      <aside className="hidden w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-5 lg:flex">
+      <aside className="hidden w-72 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-5 xl:flex xl:w-80">
         <p className="text-xs font-semibold">Node Inspector</p>
         <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
           Select a node on the canvas to inspect its ports, edit configuration, or attach workspace
@@ -159,15 +175,27 @@ export function NodeInspector({
   }
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]">
+    <aside className="fixed inset-y-14 right-0 z-30 flex w-72 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] shadow-2xl xl:static xl:z-auto xl:w-80 xl:shadow-none">
       <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
         <div className="min-w-0">
           <p className="truncate text-xs font-semibold">{def?.name ?? node.data.nodeType}</p>
           <p className="truncate text-[11px] text-[var(--text-muted)]">{node.data.nodeType}</p>
         </div>
-        <Badge tone={validation.success ? 'emerald' : 'rose'}>
-          {validation.success ? 'Valid' : 'Invalid'}
-        </Badge>
+        <div className="flex items-center gap-1.5">
+          <Badge tone={validation.success ? 'emerald' : 'rose'}>
+            {validation.success ? 'Valid' : 'Invalid'}
+          </Badge>
+          {onClosePanel && (
+            <button
+              type="button"
+              onClick={onClosePanel}
+              aria-label="Close inspector"
+              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
@@ -323,8 +351,7 @@ export function NodeInspector({
             </select>
             {matchingCredentials.length === 0 && node.data.nodeType !== 'ai_text_processor' && (
               <p className="text-[11px] text-amber-400">
-                No {def.credentialProvider.replace('_', ' ')} account connected yet. Click Connect
-                above.
+                {`No ${PROVIDER_LABELS[def.credentialProvider] ?? def.credentialProvider.replace('_', ' ')} account connected yet. Click Connect above.`}
               </p>
             )}
             <p className="text-[11px] text-[var(--text-muted)]">

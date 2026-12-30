@@ -95,7 +95,7 @@ export default function IntegrationsPage() {
       const res = await fetchWithTimeout(
         `/api/backend/workspaces/${activeWorkspace.id}/integrations`,
         { cache: 'no-store' },
-        12000,
+        22000,
       );
       if (!res.ok) {
         setError(await readApiError(res, 'Could not load integrations.'));
@@ -264,7 +264,7 @@ export default function IntegrationsPage() {
                   </p>
                   {item.operations.length > 0 && (
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      {item.operations.length} operation(s) • {item.rateLimit.requestsPerMinute} rpm
+                      {`${item.operations.length} ${item.operations.length === 1 ? 'operation' : 'operations'} • ${item.rateLimit.requestsPerMinute} rpm`}
                     </p>
                   )}
                 </div>

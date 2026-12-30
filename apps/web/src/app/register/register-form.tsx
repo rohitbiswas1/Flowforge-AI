@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
-import { Eye, EyeOff, Info, Workflow } from 'lucide-react';
+import { CheckCircle2, Circle, Eye, EyeOff, Info, Workflow } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -33,6 +33,11 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = React.useState<{
+    name?: string;
+    email?: string;
+    password?: string;
+  }>({});
   const [loading, setLoading] = React.useState(false);
   const [oauth, setOauth] = React.useState<OAuthProvidersState>(initialOAuth);
 
@@ -50,10 +55,30 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
   }, []);
 
   const strength = getPasswordStrength(password);
+  const rules = [
+    { label: 'At least 8 characters', met: password.length >= 8 },
+    { label: 'One uppercase letter (A-Z)', met: /[A-Z]/.test(password) },
+    { label: 'One lowercase letter (a-z)', met: /[a-z]/.test(password) },
+    { label: 'One number (0-9)', met: /[0-9]/.test(password) },
+  ];
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const nextFieldErrors: { name?: string; email?: string; password?: string } = {};
+    if (name.trim().length < 2) {
+      nextFieldErrors.name = 'Full name must be at least 2 characters.';
+    }
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextFieldErrors.email = 'Please enter a valid email address.';
+    }
+    if (!rules.every((r) => r.met)) {
+      nextFieldErrors.password = 'Password must meet all requirements listed below.';
+    }
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) return;
+
     setLoading(true);
     try {
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -62,7 +87,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(),
-          email: email.trim().toLowerCase(),
+          email: trimmedEmail,
           password,
           timezone,
         }),
@@ -82,7 +107,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
 
       try {
         const loginRes = await signIn('credentials', {
-          email: email.trim().toLowerCase(),
+          email: trimmedEmail,
           password,
           redirect: false,
         });
@@ -107,7 +132,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 py-8">
-      <div className="w-full max-w-sm space-y-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
+      <div className="w-full max-w-sm space-y-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
         <div className="space-y-2 text-center">
           <Link href="/" className="inline-flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-400">
@@ -122,19 +147,26 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
         </div>
 
         {error && (
-          <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+          <div
+            role="alert"
+            className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <Input
             label="Full Name"
             name="name"
             placeholder="Alex Rivera"
             value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
+            onChange={(e) => {
+              setName(e.target.value);
+              if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: undefined }));
+            }}
+            aria-invalid={Boolean(fieldErrors.name)}
+            error={fieldErrors.name}
           />
 
           <Input
@@ -144,11 +176,15 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
             autoComplete="email"
             placeholder="you@example.com"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (fieldErrors.email) setFieldErrors((p) => ({ ...p, email: undefined }));
+            }}
+            aria-invalid={Boolean(fieldErrors.email)}
+            error={fieldErrors.email}
           />
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <label htmlFor="password" className="block text-xs font-medium text-[var(--text-muted)]">
               Password
             </label>
@@ -158,14 +194,22 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
                 name="password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
-                placeholder="Min 8 chars, upper, lower, number"
+                placeholder="Create a strong password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]/60 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: undefined }));
+                }}
+                aria-invalid={Boolean(fieldErrors.password)}
+                className={`h-9 w-full rounded-md border bg-[var(--surface)] px-3 pr-9 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-1 ${
+                  fieldErrors.password
+                    ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500'
+                    : 'border-[var(--border)] focus:border-violet-500 focus:ring-violet-500'
+                }`}
               />
               <button
                 type="button"
+                tabIndex={-1}
                 onClick={() => setShowPassword((p) => !p)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -173,9 +217,14 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
+            {fieldErrors.password && (
+              <p role="alert" className="text-[11px] text-rose-400">
+                {fieldErrors.password}
+              </p>
+            )}
             {password.length > 0 && (
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[var(--text-muted)]">Strength: {strength.label}</span>
+                <span className="text-[var(--text-muted)]">{`Strength: ${strength.label}`}</span>
                 <div className="flex gap-1">
                   {[1, 2, 3, 4].map((bar) => (
                     <span
@@ -194,6 +243,25 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
                 </div>
               </div>
             )}
+
+            {/* Persistent password rules */}
+            <ul className="grid grid-cols-1 gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2.5 text-[11px]">
+              {rules.map((rule) => (
+                <li
+                  key={rule.label}
+                  className={`flex items-center gap-1.5 ${
+                    rule.met ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {rule.met ? (
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Circle className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{rule.label}</span>
+                </li>
+              ))}
+            </ul>
           </div>
 
           <Button type="submit" className="w-full" disabled={loading}>
@@ -202,7 +270,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
         </form>
 
         <div className="space-y-2.5 border-t border-[var(--border)] pt-4">
-          <p className="text-center text-[11px] text-[var(--text-muted)]">Or sign up with</p>
+          <p className="text-center text-[11px] text-[var(--text-muted)]">Or continue with</p>
           <div className="grid grid-cols-2 gap-2">
             <Button
               type="button"
@@ -246,7 +314,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
         <p className="text-center text-xs text-[var(--text-muted)]">
           Already have an account?{' '}
           <Link href="/login" className="font-medium text-violet-400 hover:underline">
-            Sign in
+            Log in
           </Link>
         </p>
       </div>

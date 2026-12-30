@@ -17,10 +17,18 @@ export function Input({ className = '', label, error, id, ...props }: InputProps
       )}
       <input
         id={inputId}
-        className={`h-9 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]/60 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500 disabled:opacity-50 ${className}`}
+        className={`h-9 w-full rounded-md border bg-[var(--surface)] px-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-1 disabled:opacity-50 ${
+          error
+            ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500'
+            : 'border-[var(--border)] focus:border-violet-500 focus:ring-violet-500'
+        } ${className}`}
         {...props}
       />
-      {error && <p className="text-xs text-rose-500">{error}</p>}
+      {error && (
+        <p role="alert" className="text-[11px] text-rose-400">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

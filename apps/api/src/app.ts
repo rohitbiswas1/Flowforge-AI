@@ -25,6 +25,7 @@ import { createNotificationsRouter } from './routes/notifications.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(helmet());
   const allowedOrigins = Array.from(new Set([env.CORS_ORIGIN, getAppBaseUrl(env)]));

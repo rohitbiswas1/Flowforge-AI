@@ -18,10 +18,14 @@
   --surface: #111114;
   --surface-elevated: #18181b;
   --text: #fafafa;
-  --text-muted: #a1a1aa;
+  --text-muted: #c4c4cc;
   --border: #27272a;
   --accent: #8b5cf6;
   --accent-foreground: #ffffff;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
