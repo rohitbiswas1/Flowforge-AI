@@ -46,6 +46,8 @@ services:
         sync: false
       - key: GEMINI_DEFAULT_API_KEY
         sync: false
+      - key: ADMIN_API_SECRET
+        sync: false
 
   - type: keyvalue
     name: flowforge-redis

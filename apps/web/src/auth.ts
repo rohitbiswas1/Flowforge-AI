@@ -141,5 +141,33 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         });
       }
     },
+    async signIn({ user, account }) {
+      const rawProvider = account?.provider ?? 'email';
+      const provider = rawProvider === 'credentials' ? 'email' : rawProvider;
+      const now = new Date();
+      try {
+        if (user.id) {
+          await prisma.user.update({
+            where: { id: user.id },
+            data: {
+              lastLoginAt: now,
+              loginCount: { increment: 1 },
+              lastLoginProvider: provider,
+            },
+          });
+        } else if (user.email) {
+          await prisma.user.updateMany({
+            where: { email: user.email.toLowerCase() },
+            data: {
+              lastLoginAt: now,
+              loginCount: { increment: 1 },
+              lastLoginProvider: provider,
+            },
+          });
+        }
+      } catch (err) {
+        console.error('[flowforge-web] failed to record user login tracking:', err);
+      }
+    },
   },
 });

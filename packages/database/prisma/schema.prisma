@@ -56,29 +56,34 @@ enum IntegrationStatus {
 }
 
 model User {
-  id            String    @id @default(uuid()) @db.Uuid
-  email         String    @unique
-  name          String?
-  passwordHash  String?
-  emailVerified DateTime?
-  image         String?
-  timezone      String    @default("UTC")
-  uiPreferences Json      @default("{}")
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String    @unique
+  name              String?
+  passwordHash      String?
+  emailVerified     DateTime?
+  image             String?
+  timezone          String    @default("UTC")
+  uiPreferences     Json      @default("{}")
+  lastLoginAt       DateTime?
+  loginCount        Int       @default(0)
+  lastLoginProvider String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
-  accounts           Account[]
-  sessions           Session[]
-  workspaceMembers   WorkspaceMember[]
-  createdWorkflows   Workflow[]        @relation("WorkflowCreator")
-  workflowVersions   WorkflowVersion[]
-  triggeredRuns      Execution[]
-  createdCredentials Credential[]
-  auditLogs          AuditLog[]
+  accounts            Account[]
+  sessions            Session[]
+  workspaceMembers    WorkspaceMember[]
+  createdWorkflows    Workflow[]           @relation("WorkflowCreator")
+  workflowVersions    WorkflowVersion[]
+  triggeredRuns       Execution[]
+  createdCredentials  Credential[]
+  auditLogs           AuditLog[]
   emailChangeRequests EmailChangeRequest[]
-  dailyAiUsages      DailyAiUsage[]
+  dailyAiUsages       DailyAiUsage[]
 
   @@index([email])
+  @@index([createdAt])
+  @@index([lastLoginAt])
 }
 
 model Account {

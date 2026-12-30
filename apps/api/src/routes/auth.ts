@@ -154,11 +154,31 @@ export function createAuthRouter(
         throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
       }
 
+      const trackedUser = await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          lastLoginAt: new Date(),
+          loginCount: { increment: 1 },
+          lastLoginProvider: 'email',
+        },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          timezone: true,
+          uiPreferences: true,
+          lastLoginAt: true,
+          loginCount: true,
+          lastLoginProvider: true,
+        },
+      });
+
       await recordAuditLog({
         userId: user.id,
         action: 'auth.login',
         resourceType: 'user',
         resourceId: user.id,
+        details: { provider: 'email' },
         ipAddress: req.ip,
       });
 
@@ -170,13 +190,7 @@ export function createAuthRouter(
         .sign(secretKey);
 
       res.json({
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          timezone: user.timezone,
-          uiPreferences: user.uiPreferences,
-        },
+        user: trackedUser,
         token,
       });
     } catch (err) {

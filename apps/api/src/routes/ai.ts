@@ -268,6 +268,7 @@ export function createAiRouter(
               model: proposal.meta.model,
               latencyMs: proposal.meta.latencyMs,
               diff: proposal.diff,
+              usage: proposal.meta.usage,
               keySource: resolved.source,
             },
             [resolved.apiKey],

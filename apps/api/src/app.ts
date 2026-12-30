@@ -22,6 +22,7 @@ import { createOAuthCallbackRouter, createOAuthWorkspaceRouter } from './routes/
 import { createAccountEmailRouter } from './routes/account-email.js';
 import { createDoctorRouter } from './routes/doctor.js';
 import { createNotificationsRouter } from './routes/notifications.js';
+import { createAdminRouter } from './routes/admin.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -112,6 +113,7 @@ export function createApp(env: AppEnv): Express {
   app.use('/api/v1/oauth', createOAuthCallbackRouter(env));
   app.use('/api/v1/templates', createTemplatesRouter(requireAuth));
   app.use('/api/v1/webhooks', createWebhooksRouter());
+  app.use('/api/v1/admin', createAdminRouter(env));
 
   app.use(errorHandler);
 
