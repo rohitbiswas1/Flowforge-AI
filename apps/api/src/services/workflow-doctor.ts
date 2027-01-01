@@ -154,6 +154,14 @@ export function diagnoseWorkflow(params: {
   for (const node of graph.nodes) {
     const def = getNodeDefinition(node.type);
     if (!def?.requiresCredential) continue;
+    const provider = def.credentialProvider ?? 'provider';
+    const matchingCreds = credentials
+      .filter((c) => c.provider === provider)
+      .map((c) => ({ id: c.id, name: c.name, healthStatus: c.healthStatus }));
+    const healthyOptions = matchingCreds.filter((c) => c.healthStatus === 'HEALTHY');
+    const credentialFix =
+      matchingCreds.length > 0 ? { nodeId: node.id, provider, options: matchingCreds } : undefined;
+
     if (!node.credentialId) {
       if (
         node.type === 'ai_text_processor' &&
@@ -168,10 +176,14 @@ export function diagnoseWorkflow(params: {
         category: 'credentials',
         affectedNodeId: node.id,
         affectedNodeLabel: node.label,
-        rootCause: `Node "${node.label}" requires a ${def.credentialProvider ?? 'provider'} credential but none is attached.`,
+        rootCause: `Node "${node.label}" requires a ${provider} credential but none is attached.`,
         evidence: `credentialId is empty on ${node.type}.`,
-        recommendedSolution: `Connect or attach a valid ${def.credentialProvider ?? ''} credential in the Node Inspector.`,
-        autoFixAvailable: false,
+        recommendedSolution:
+          healthyOptions.length > 0
+            ? `Select a connected ${provider} credential below and click Apply Credential.`
+            : `Connect or attach a valid ${provider} credential in the Node Inspector.`,
+        autoFixAvailable: healthyOptions.length > 0,
+        ...(credentialFix ? { credentialFix } : {}),
       });
     } else {
       const cred = credMap.get(node.credentialId);
@@ -184,8 +196,12 @@ export function diagnoseWorkflow(params: {
           affectedNodeLabel: node.label,
           rootCause: `Attached credential (${node.credentialId}) no longer exists in this workspace.`,
           evidence: `credentialId=${node.credentialId}`,
-          recommendedSolution: 'Select or connect an active workspace credential on this node.',
-          autoFixAvailable: false,
+          recommendedSolution:
+            healthyOptions.length > 0
+              ? `Select a connected ${provider} credential below and click Apply Credential.`
+              : 'Select or connect an active workspace credential on this node.',
+          autoFixAvailable: healthyOptions.length > 0,
+          ...(credentialFix ? { credentialFix } : {}),
         });
       } else if (
         cred.healthStatus === 'REVOKED' ||
@@ -208,7 +224,8 @@ export function diagnoseWorkflow(params: {
           recommendedSolution: isRevoked
             ? 'Reconnect your account in Credentials to issue a new token.'
             : 'Reconnect or verify the credential in Credentials.',
-          autoFixAvailable: false,
+          autoFixAvailable: healthyOptions.length > 0,
+          ...(credentialFix ? { credentialFix } : {}),
         });
       }
     }

@@ -1,9 +1,10 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { prisma, WorkflowStatus, WorkspaceRole, type Prisma } from '@flowforge/database';
-import { normalizeTimezone } from '@flowforge/shared';
+import { normalizeTimezone, type WorkflowNode } from '@flowforge/shared';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
+import { autoBindWorkspaceCredentials } from '../services/credential-binding.js';
 import { ensureOfficialTemplatesSeeded } from '../services/official-templates.js';
 import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 
@@ -83,20 +84,27 @@ export function createTemplatesRouter(
         ]);
         const userTz = normalizeTimezone(userRecord?.timezone, 'UTC');
 
+        const mappedNodes = (graph.nodes ?? []).map((n) => {
+          if (n.type !== 'schedule_trigger') return n;
+          const cfg = { ...(n.config ?? {}) };
+          const curTz = normalizeTimezone(String(cfg.timezone ?? 'UTC'), 'UTC');
+          if (curTz === 'UTC' && userTz !== 'UTC') {
+            cfg.timezone = userTz;
+          } else {
+            cfg.timezone = curTz;
+          }
+          return { ...n, config: cfg };
+        });
+
+        const bound = await autoBindWorkspaceCredentials(
+          req.workspace!.workspaceId,
+          mappedNodes as WorkflowNode[],
+        );
+
         const clonedGraph = {
           ...(graph ?? {}),
           name: uniqueName,
-          nodes: (graph.nodes ?? []).map((n) => {
-            if (n.type !== 'schedule_trigger') return n;
-            const cfg = { ...(n.config ?? {}) };
-            const curTz = normalizeTimezone(String(cfg.timezone ?? 'UTC'), 'UTC');
-            if (curTz === 'UTC' && userTz !== 'UTC') {
-              cfg.timezone = userTz;
-            } else {
-              cfg.timezone = curTz;
-            }
-            return { ...n, config: cfg };
-          }),
+          nodes: bound.nodes,
           edges: graph.edges ?? [],
         };
 

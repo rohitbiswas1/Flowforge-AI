@@ -19,6 +19,7 @@ import {
   resolveGeminiCredentialForUser,
 } from '../services/default-ai-quota.js';
 import { selfHealWorkflow } from '../services/self-healer.js';
+import { autoBindWorkspaceCredentials } from '../services/credential-binding.js';
 import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 import { recordAuditLog } from '../services/audit.js';
 import {
@@ -91,8 +92,11 @@ export function createAiRouter(
               const filteredLive = liveModels.filter(isTextCapableGeminiModel);
               if (filteredLive.length > 0) {
                 suggestedModels = filteredLive.includes(env.GEMINI_DEFAULT_MODEL)
-                  ? [env.GEMINI_DEFAULT_MODEL, ...filteredLive.filter((m) => m !== env.GEMINI_DEFAULT_MODEL)]
-                  : [env.GEMINI_DEFAULT_MODEL, ...filteredLive];
+                  ? [
+                      env.GEMINI_DEFAULT_MODEL,
+                      ...filteredLive.filter((m) => m !== env.GEMINI_DEFAULT_MODEL),
+                    ]
+                  : filteredLive;
               }
             }
           }
@@ -301,7 +305,8 @@ export function createAiRouter(
         const workspaceId = req.workspace!.workspaceId;
         const userId = req.authUser!.id;
 
-        const healed = selfHealWorkflow(data.graph);
+        const bound = await autoBindWorkspaceCredentials(workspaceId, data.graph.nodes);
+        const healed = selfHealWorkflow({ ...data.graph, nodes: bound.nodes });
         const healedGraph = healed.graph;
         const validation = healed.validation;
         if (!validation.valid) {

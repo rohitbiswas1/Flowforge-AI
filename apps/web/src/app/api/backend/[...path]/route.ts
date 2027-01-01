@@ -47,6 +47,20 @@ async function proxyRequest(
     headers.set('Content-Type', contentType);
   }
 
+  // Forward privacy-safe client device/locale headers so API can record truncated/hashed activity metadata
+  const ua = req.headers.get('user-agent');
+  if (ua) headers.set('x-client-user-agent', ua.slice(0, 500));
+  const lang = req.headers.get('accept-language');
+  if (lang) headers.set('x-client-language', lang.slice(0, 120));
+  const city = req.headers.get('x-vercel-ip-city') ?? req.headers.get('cf-ipcity');
+  if (city) headers.set('x-client-city', city.slice(0, 80));
+  const country = req.headers.get('x-vercel-ip-country') ?? req.headers.get('cf-ipcountry');
+  if (country) headers.set('x-client-country', country.slice(0, 80));
+  const clientTz = req.headers.get('x-client-tz');
+  if (clientTz) headers.set('x-client-tz', clientTz.slice(0, 64));
+  const forwardedIp = req.headers.get('x-forwarded-for') ?? req.headers.get('x-real-ip');
+  if (forwardedIp) headers.set('x-client-ip', forwardedIp.slice(0, 128));
+
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
   const body = hasBody ? await req.text() : undefined;
   // Render free tier cold-starts can take 30-60s; the proxy must outwait

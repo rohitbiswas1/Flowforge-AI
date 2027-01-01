@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { cookies, headers } from 'next/headers';
 import dotenv from 'dotenv';
 import NextAuth, { CredentialsSignin } from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
@@ -8,7 +10,14 @@ import GitHub from 'next-auth/providers/github';
 import { PrismaAdapter } from '@auth/prisma-adapter';
 import bcrypt from 'bcryptjs';
 import { prisma, WorkspaceRole } from '@flowforge/database';
-import { LoginSchema } from '@flowforge/shared';
+import {
+  isTestEmailAddress,
+  LoginSchema,
+  parsePrimaryLanguage,
+  parseUserAgentMetadata,
+  SignupAttributionSchema,
+  truncateIpAddress,
+} from '@flowforge/shared';
 import { authConfig } from './auth.config';
 
 function ensureWebEnvLoaded(): void {
@@ -121,6 +130,44 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   events: {
     async createUser({ user }) {
       if (!user.id) return;
+      try {
+        let attributionData: {
+          signupSource?: string;
+          signupReferrer?: string;
+          signupUtmSource?: string;
+          signupUtmMedium?: string;
+          signupUtmCampaign?: string;
+        } = {};
+        try {
+          const cookieStore = await cookies();
+          const rawAttrib = cookieStore.get('ff_attrib')?.value;
+          if (rawAttrib) {
+            const parsed = SignupAttributionSchema.safeParse(JSON.parse(decodeURIComponent(rawAttrib)));
+            if (parsed.success) {
+              attributionData = {
+                ...(parsed.data.source ? { signupSource: parsed.data.source } : {}),
+                ...(parsed.data.referrer ? { signupReferrer: parsed.data.referrer } : {}),
+                ...(parsed.data.utmSource ? { signupUtmSource: parsed.data.utmSource } : {}),
+                ...(parsed.data.utmMedium ? { signupUtmMedium: parsed.data.utmMedium } : {}),
+                ...(parsed.data.utmCampaign ? { signupUtmCampaign: parsed.data.utmCampaign } : {}),
+              };
+            }
+          }
+        } catch {
+          // ignore cookie read errors outside request context
+        }
+
+        await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            isTestAccount: isTestEmailAddress(user.email),
+            ...attributionData,
+          },
+        });
+      } catch (err) {
+        console.error('[flowforge-web] failed to update user metadata on create:', err);
+      }
+
       const existing = await prisma.workspaceMember.findFirst({
         where: { userId: user.id },
       });
@@ -145,23 +192,73 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       const rawProvider = account?.provider ?? 'email';
       const provider = rawProvider === 'credentials' ? 'email' : rawProvider;
       const now = new Date();
+      let resolvedUserId = user.id;
       try {
         if (user.id) {
           await prisma.user.update({
             where: { id: user.id },
             data: {
               lastLoginAt: now,
+              lastActiveAt: now,
               loginCount: { increment: 1 },
               lastLoginProvider: provider,
             },
           });
         } else if (user.email) {
-          await prisma.user.updateMany({
+          const matched = await prisma.user.findUnique({
             where: { email: user.email.toLowerCase() },
+            select: { id: true },
+          });
+          if (matched) {
+            resolvedUserId = matched.id;
+            await prisma.user.update({
+              where: { id: matched.id },
+              data: {
+                lastLoginAt: now,
+                lastActiveAt: now,
+                loginCount: { increment: 1 },
+                lastLoginProvider: provider,
+              },
+            });
+          }
+        }
+
+        if (resolvedUserId) {
+          let ua: string | null = null;
+          let rawIp: string | null = null;
+          let lang: string | null = null;
+          let city: string | null = null;
+          let country: string | null = null;
+          try {
+            const hdrs = await headers();
+            ua = hdrs.get('user-agent');
+            rawIp = hdrs.get('x-forwarded-for') ?? hdrs.get('x-real-ip');
+            lang = hdrs.get('accept-language');
+            const rawCity = hdrs.get('x-vercel-ip-city') ?? hdrs.get('cf-ipcity');
+            city = rawCity ? decodeURIComponent(rawCity).slice(0, 80) : null;
+            country = (hdrs.get('x-vercel-ip-country') ?? hdrs.get('cf-ipcountry'))?.slice(0, 80) ?? null;
+          } catch {
+            // ignore outside request context
+          }
+          const parsedUa = parseUserAgentMetadata(ua);
+          const secret = process.env.AUTH_SECRET || 'dev_only_fallback_auth_secret_change_in_prod_32chars';
+          const normalizedIp = rawIp?.split(',')[0]?.trim().replace(/^::ffff:/, '') ?? '';
+          const ipHash = normalizedIp
+            ? crypto.createHmac('sha256', secret).update(normalizedIp, 'utf8').digest('hex').slice(0, 16)
+            : null;
+          await prisma.userActivityEvent.create({
             data: {
-              lastLoginAt: now,
-              loginCount: { increment: 1 },
-              lastLoginProvider: provider,
+              userId: resolvedUserId,
+              eventType: 'login',
+              provider,
+              deviceType: parsedUa.deviceType,
+              os: parsedUa.os,
+              browser: parsedUa.browser,
+              ipHash,
+              ipPrefix: truncateIpAddress(rawIp),
+              city,
+              country,
+              language: parsePrimaryLanguage(lang),
             },
           });
         }

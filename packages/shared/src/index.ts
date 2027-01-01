@@ -25,11 +25,21 @@ export const PasswordSchema = z
   .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
   .regex(/[0-9]/, 'Password must contain at least one number');
 
+export const SignupAttributionSchema = z.object({
+  source: z.string().trim().max(120).optional(),
+  referrer: z.string().trim().max(255).optional(),
+  utmSource: z.string().trim().max(120).optional(),
+  utmMedium: z.string().trim().max(120).optional(),
+  utmCampaign: z.string().trim().max(120).optional(),
+});
+export type SignupAttribution = z.infer<typeof SignupAttributionSchema>;
+
 export const RegisterSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
   email: z.string().trim().email('Please enter a valid email address').toLowerCase(),
   password: PasswordSchema,
   timezone: z.string().max(64).optional(),
+  attribution: SignupAttributionSchema.optional(),
 });
 
 export const LoginSchema = z.object({
@@ -249,3 +259,4 @@ export * from './mapping.js';
 export * from './integrations/types.js';
 export * from './integrations/registry.js';
 export * from './integrations/nodes.js';
+export * from './telemetry.js';

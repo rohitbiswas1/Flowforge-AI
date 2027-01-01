@@ -487,6 +487,23 @@ function EditorInner({ workflowId }: { workflowId: string }) {
       const initEdges = Array.isArray(initialGraph.edges) ? initialGraph.edges : [];
       let attachedFromOAuth = false;
 
+      // Auto-bind matching healthy workspace credentials to unbound or deleted credential nodes
+      const credById = new Map(loadedCredentials.map((c) => [c.id, c]));
+      initNodes = initNodes.map((n) => {
+        const def = getNodeDefinition(n.type);
+        if (!def?.requiresCredential || !def.credentialProvider) return n;
+        const existing = n.credentialId ? credById.get(n.credentialId) : undefined;
+        if (existing && existing.healthStatus === 'HEALTHY') return n;
+        const healthyMatch = loadedCredentials.find(
+          (c) => c.provider === def.credentialProvider && c.healthStatus === 'HEALTHY',
+        );
+        if (healthyMatch && (!existing || existing.id !== healthyMatch.id)) {
+          attachedFromOAuth = true;
+          return { ...n, credentialId: healthyMatch.id };
+        }
+        return n;
+      });
+
       // If user just returned from OAuth connect/reconnect in this workflow, auto-attach matching healthy credential
       if (typeof window !== 'undefined') {
         const urlParams = new URLSearchParams(window.location.search);
@@ -553,12 +570,12 @@ function EditorInner({ workflowId }: { workflowId: string }) {
 
   // Persist draft with optimistic concurrency & stale-response guard
   const persistDraft = React.useCallback(
-    async (attempt = 0) => {
+    async (attempt = 0, graphOverride?: { nodes: WorkflowNode[]; edges: WorkflowEdge[] }) => {
       if (!activeWorkspace || readOnly) return;
       const seq = ++saveSeqRef.current;
       setSaveState('saving');
 
-      const graph = fromCanvasGraph(nodes, edges);
+      const graph = graphOverride ?? fromCanvasGraph(nodes, edges);
       const viewport = reactFlow.getViewport();
 
       try {
@@ -1178,14 +1195,25 @@ function EditorInner({ workflowId }: { workflowId: string }) {
     }
   }
 
-  async function handleOpenDoctor(lang: 'en' | 'hi' | 'bn' = explainerLang) {
+  async function handleOpenDoctor(
+    lang: 'en' | 'hi' | 'bn' = explainerLang,
+    graphOverride?: { nodes: WorkflowNode[]; edges: WorkflowEdge[] },
+  ) {
     if (!activeWorkspaceId) return;
     setDoctorModalOpen(true);
     setDoctorLoading(true);
     setRepairProposal(null);
     setRepairError(null);
     try {
-      const fullGraph = buildFullGraph();
+      const fullGraph: WorkflowGraph = graphOverride
+        ? {
+            name: workflowName.trim() || 'Untitled Workflow',
+            description: workflowDesc ?? undefined,
+            privacyMode,
+            nodes: graphOverride.nodes,
+            edges: graphOverride.edges,
+          }
+        : buildFullGraph();
       const relevantSimulation =
         simResult && simResultRevision === revision ? simResult : undefined;
       const [diagRes, expRes] = await Promise.all([
@@ -2128,6 +2156,16 @@ function EditorInner({ workflowId }: { workflowId: string }) {
         repairError={repairError}
         onRequestRepair={(consent) => void handleRequestRepair(consent)}
         onApplyRepair={handleApplyRepair}
+        onApplyCredentialFix={async (targetNodeId, credId) => {
+          const nextNodes = currentGraph.nodes.map((n) =>
+            n.id === targetNodeId ? { ...n, credentialId: credId } : n,
+          );
+          const nextGraph = { nodes: nextNodes, edges: currentGraph.edges };
+          applyGraphToCanvas(nextNodes, currentGraph.edges, true);
+          await persistDraft(0, nextGraph);
+          toast('Credential applied to node', 'success');
+          await handleOpenDoctor(explainerLang, nextGraph);
+        }}
       />
 
       {activeWorkspaceId && (

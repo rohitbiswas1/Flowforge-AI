@@ -65,8 +65,18 @@ model User {
   timezone          String    @default("UTC")
   uiPreferences     Json      @default("{}")
   lastLoginAt       DateTime?
+  lastActiveAt      DateTime?
   loginCount        Int       @default(0)
   lastLoginProvider String?
+  signupSource      String?
+  signupReferrer    String?
+  signupUtmSource   String?
+  signupUtmMedium   String?
+  signupUtmCampaign String?
+  plan              String    @default("free")
+  planStatus        String    @default("active")
+  planRenewsAt      DateTime?
+  isTestAccount     Boolean   @default(false)
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -80,10 +90,34 @@ model User {
   auditLogs           AuditLog[]
   emailChangeRequests EmailChangeRequest[]
   dailyAiUsages       DailyAiUsage[]
+  activityEvents      UserActivityEvent[]
 
   @@index([email])
   @@index([createdAt])
   @@index([lastLoginAt])
+  @@index([lastActiveAt])
+}
+
+model UserActivityEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  eventType  String
+  provider   String?
+  deviceType String?
+  os         String?
+  browser    String?
+  ipHash     String?
+  ipPrefix   String?
+  city       String?
+  country    String?
+  timezone   String?
+  language   String?
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }
 
 model Account {

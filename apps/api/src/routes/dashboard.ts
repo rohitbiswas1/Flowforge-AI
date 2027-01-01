@@ -4,6 +4,7 @@ import type { AppEnv } from '../config/env.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { computeWorkspaceAnalytics } from '../services/analytics.js';
 import { ensureOfficialTemplatesSeeded } from '../services/official-templates.js';
+import { reconcileWorkspaceCredentialsAndAlerts } from '../services/credential-binding.js';
 import { auditActiveWorkflows } from '../services/workflow-audit.js';
 
 export function createDashboardRouter(
@@ -17,6 +18,7 @@ export function createDashboardRouter(
     try {
       const workspaceId = req.workspace!.workspaceId;
       await ensureOfficialTemplatesSeeded().catch(() => {});
+      await reconcileWorkspaceCredentialsAndAlerts(workspaceId, { env }).catch(() => {});
       await auditActiveWorkflows({ workspaceId, env }).catch(() => {});
 
       const [

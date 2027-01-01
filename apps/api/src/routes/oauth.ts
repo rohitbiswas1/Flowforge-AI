@@ -5,6 +5,7 @@ import { getAppBaseUrl, type AppEnv } from '../config/env.js';
 import { requireWorkspaceRole } from '../middleware/auth.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
+import { reconcileWorkspaceCredentialsAndAlerts } from '../services/credential-binding.js';
 import {
   buildGithubAuthorizeUrl,
   buildGoogleAuthorizeUrl,
@@ -270,6 +271,13 @@ export function createOAuthCallbackRouter(env: AppEnv) {
         },
         ipAddress: req.ip,
       });
+
+      if (healthStatus === 'HEALTHY') {
+        await reconcileWorkspaceCredentialsAndAlerts(stateRecord.workspaceId, {
+          onlyProvider: stateRecord.provider,
+          env,
+        }).catch(() => {});
+      }
 
       if (!hasRequiredScope) {
         res.redirect(

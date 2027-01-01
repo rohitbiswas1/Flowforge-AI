@@ -5,10 +5,11 @@ import rateLimit from 'express-rate-limit';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { prisma, WorkspaceRole } from '@flowforge/database';
-import { LoginSchema, normalizeTimezone, RegisterSchema } from '@flowforge/shared';
+import { isTestEmailAddress, LoginSchema, normalizeTimezone, RegisterSchema } from '@flowforge/shared';
 import { getAppBaseUrl, type AppEnv } from '../config/env.js';
 import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
+import { recordUserActivityEvent } from '../services/user-activity.js';
 
 const UpdateProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
@@ -69,6 +70,12 @@ export function createAuthRouter(
             passwordHash,
             timezone: normalizeTimezone(data.timezone, 'UTC'),
             uiPreferences: { theme: 'dark', sidebarCollapsed: false },
+            isTestAccount: isTestEmailAddress(data.email),
+            ...(data.attribution?.source ? { signupSource: data.attribution.source } : {}),
+            ...(data.attribution?.referrer ? { signupReferrer: data.attribution.referrer } : {}),
+            ...(data.attribution?.utmSource ? { signupUtmSource: data.attribution.utmSource } : {}),
+            ...(data.attribution?.utmMedium ? { signupUtmMedium: data.attribution.utmMedium } : {}),
+            ...(data.attribution?.utmCampaign ? { signupUtmCampaign: data.attribution.utmCampaign } : {}),
           },
           select: { id: true, email: true, name: true, timezone: true, uiPreferences: true },
         });
@@ -154,10 +161,12 @@ export function createAuthRouter(
         throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
       }
 
+      const now = new Date();
       const trackedUser = await prisma.user.update({
         where: { id: user.id },
         data: {
-          lastLoginAt: new Date(),
+          lastLoginAt: now,
+          lastActiveAt: now,
           loginCount: { increment: 1 },
           lastLoginProvider: 'email',
         },
@@ -168,19 +177,30 @@ export function createAuthRouter(
           timezone: true,
           uiPreferences: true,
           lastLoginAt: true,
+          lastActiveAt: true,
           loginCount: true,
           lastLoginProvider: true,
         },
       });
 
-      await recordAuditLog({
-        userId: user.id,
-        action: 'auth.login',
-        resourceType: 'user',
-        resourceId: user.id,
-        details: { provider: 'email' },
-        ipAddress: req.ip,
-      });
+      await Promise.all([
+        recordAuditLog({
+          userId: user.id,
+          action: 'auth.login',
+          resourceType: 'user',
+          resourceId: user.id,
+          details: { provider: 'email' },
+          ipAddress: req.ip,
+        }),
+        recordUserActivityEvent({
+          userId: user.id,
+          eventType: 'login',
+          provider: 'email',
+          req,
+          authSecret,
+          fallbackTimezone: user.timezone,
+        }),
+      ]);
 
       const token = await new SignJWT({ email: user.email })
         .setProtectedHeader({ alg: 'HS256' })

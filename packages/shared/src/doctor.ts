@@ -15,6 +15,16 @@ export const DiagnosticCategorySchema = z.enum([
 ]);
 export type DiagnosticCategory = z.infer<typeof DiagnosticCategorySchema>;
 
+export interface DoctorCredentialFix {
+  nodeId: string;
+  provider: string;
+  options: Array<{
+    id: string;
+    name: string;
+    healthStatus: string;
+  }>;
+}
+
 export interface DiagnosticFinding {
   id: string;
   code: string;
@@ -28,6 +38,7 @@ export interface DiagnosticFinding {
   evidence: string;
   recommendedSolution: string;
   autoFixAvailable: boolean;
+  credentialFix?: DoctorCredentialFix;
 }
 
 export interface WorkflowDiagnosticReport {

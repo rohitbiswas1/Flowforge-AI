@@ -14,6 +14,10 @@ import { ApiError } from '../middleware/error.js';
 import { recordAuditLog } from '../services/audit.js';
 import { verifyWorkspaceCredential } from '../integrations/registry.js';
 import { revokeGoogleToken, type OAuthTokenPayload } from '../integrations/oauth/google.js';
+import {
+  getCredentialUsageCounts,
+  reconcileWorkspaceCredentialsAndAlerts,
+} from '../services/credential-binding.js';
 
 const CREDENTIAL_SAFE_SELECT = {
   id: true,
@@ -44,16 +48,20 @@ export function createCredentialsRouter(
 
   router.get('/', requireWorkspaceRole(WorkspaceRole.VIEWER), async (req, res, next) => {
     try {
-      const credentials = await prisma.credential.findMany({
-        where: { workspaceId: req.workspace!.workspaceId },
-        select: CREDENTIAL_SAFE_SELECT,
-        orderBy: { createdAt: 'desc' },
-      });
+      const workspaceId = req.workspace!.workspaceId;
+      const [credentials, usageCounts] = await Promise.all([
+        prisma.credential.findMany({
+          where: { workspaceId },
+          select: CREDENTIAL_SAFE_SELECT,
+          orderBy: { createdAt: 'desc' },
+        }),
+        getCredentialUsageCounts(workspaceId),
+      ]);
 
       res.json({
         credentials: credentials.map(({ _count, ...rest }) => ({
           ...rest,
-          workflowsUsingCount: _count.workflowNodes,
+          workflowsUsingCount: usageCounts.get(rest.id) ?? _count.workflowNodes,
         })),
       });
     } catch (err) {
@@ -186,10 +194,19 @@ export function createCredentialsRouter(
         }
 
         const verification = await verifyWorkspaceCredential(existing.id, env);
-        const updated = await prisma.credential.findUnique({
-          where: { id: existing.id },
-          select: CREDENTIAL_SAFE_SELECT,
-        });
+        if (verification.healthy) {
+          await reconcileWorkspaceCredentialsAndAlerts(workspaceId, {
+            onlyProvider: existing.provider,
+            env,
+          }).catch(() => {});
+        }
+        const [updated, usageCounts] = await Promise.all([
+          prisma.credential.findUnique({
+            where: { id: existing.id },
+            select: CREDENTIAL_SAFE_SELECT,
+          }),
+          getCredentialUsageCounts(workspaceId),
+        ]);
 
         await recordAuditLog({
           workspaceId,
@@ -207,7 +224,10 @@ export function createCredentialsRouter(
         const { _count, ...rest } = updated;
         res.json({
           verification,
-          credential: { ...rest, workflowsUsingCount: _count.workflowNodes },
+          credential: {
+            ...rest,
+            workflowsUsingCount: usageCounts.get(rest.id) ?? _count.workflowNodes,
+          },
         });
       } catch (err) {
         next(err);

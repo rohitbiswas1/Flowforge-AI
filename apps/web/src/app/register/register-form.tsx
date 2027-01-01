@@ -83,6 +83,39 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
     setLoading(true);
     try {
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      let attribution: Record<string, string> | undefined;
+      if (typeof window !== 'undefined') {
+        const sp = new URLSearchParams(window.location.search);
+        const utmSource = sp.get('utm_source')?.trim();
+        const utmMedium = sp.get('utm_medium')?.trim();
+        const utmCampaign = sp.get('utm_campaign')?.trim();
+        let refHost = '';
+        if (document.referrer) {
+          try {
+            const u = new URL(document.referrer);
+            if (u.hostname !== window.location.hostname) refHost = u.hostname;
+          } catch {
+            // ignore
+          }
+        }
+        const cookieMatch = document.cookie.match(/(?:^|;\s*)ff_attrib=([^;]+)/);
+        let cookieAttrib: Record<string, string> = {};
+        if (cookieMatch?.[1]) {
+          try {
+            cookieAttrib = JSON.parse(decodeURIComponent(cookieMatch[1])) as Record<string, string>;
+          } catch {
+            // ignore
+          }
+        }
+        attribution = {
+          ...cookieAttrib,
+          ...(utmSource ? { utmSource, source: utmSource } : {}),
+          ...(utmMedium ? { utmMedium } : {}),
+          ...(utmCampaign ? { utmCampaign } : {}),
+          ...(refHost ? { referrer: refHost, source: utmSource || refHost } : {}),
+        };
+        if (!attribution.source) attribution.source = 'direct';
+      }
       const regRes = await fetch('/api/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -91,6 +124,7 @@ export function RegisterForm({ initialOAuth }: { initialOAuth: OAuthProvidersSta
           email: trimmedEmail,
           password,
           timezone,
+          ...(attribution ? { attribution } : {}),
         }),
       });
 

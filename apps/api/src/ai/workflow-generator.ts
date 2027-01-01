@@ -190,17 +190,41 @@ export function validatePromptClarity(rawPrompt: string, strictLength = true): v
   }
 
   // Check if ASCII words contain obvious keyboard mash / gibberish with almost no real vowels
+  const KNOWN_SHORT_ABBREV = new Set([
+    'ai',
+    'api',
+    'bot',
+    'csv',
+    'db',
+    'git',
+    'gpt',
+    'http',
+    'https',
+    'id',
+    'llm',
+    'pdf',
+    'pr',
+    'rss',
+    'sms',
+    'sql',
+    'ssh',
+    'url',
+    'xml',
+  ]);
   const alphaTokens = tokens.filter((t) => /^[a-z]+$/.test(t));
   if (alphaTokens.length > 0) {
-    const hasLongGibberish =
-      alphaTokens.length <= 2 &&
-      alphaTokens.every((t) => {
-        if (SINGLE_WORD_NON_AUTOMATION.has(t)) return true;
-        if (t.length >= 6 && !/[aeiou]/.test(t)) return true;
-        if (t.length >= 7 && /^([bcdfghjklmnpqrstvwxz]{4,}|asdf|qwer|zxcv)/i.test(t)) return true;
-        return false;
-      });
-    if (hasLongGibberish) {
+    const isGibberishWord = (t: string): boolean => {
+      if (SINGLE_WORD_NON_AUTOMATION.has(t)) return true;
+      if (KNOWN_SHORT_ABBREV.has(t)) return false;
+      if (t.length >= 3 && !/[aeiouy]/i.test(t)) return true;
+      if (t.length >= 5 && /([bcdfghjklmnpqrstvwxz]{4,}|asdf|qwer|zxcv)/i.test(t)) return true;
+      return false;
+    };
+    const gibberishCount = alphaTokens.filter((t) => isGibberishWord(t)).length;
+    if (
+      (alphaTokens.length <= 3 && alphaTokens.every((t) => isGibberishWord(t))) ||
+      (alphaTokens.length >= 2 && gibberishCount >= Math.ceil(alphaTokens.length * 0.6))
+    ) {
       throw clearError();
     }
   }

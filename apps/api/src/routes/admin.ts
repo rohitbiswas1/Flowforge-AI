@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
 import { createAdminAuthMiddleware } from '../middleware/admin-auth.js';
 import {
+  deleteAdminTestUser,
+  deleteAllAdminTestUsers,
   exportAdminUsersCsv,
   getAdminStats,
   getAdminUserDetail,
@@ -13,7 +15,11 @@ import { recordAuditLog } from '../services/audit.js';
 
 const UsersQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
-  sort: z.enum(['signup', 'lastLogin']).default('signup'),
+  provider: z.enum(['all', 'email', 'google', 'github']).default('all'),
+  testFilter: z.enum(['all', 'hide_test', 'only_test']).default('all'),
+  sort: z
+    .enum(['signup', 'lastLogin', 'lastActive', 'workflows', 'cost', 'provider'])
+    .default('signup'),
   order: z.enum(['asc', 'desc']).default('desc'),
   page: z.coerce.number().int().min(1).max(10000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -21,8 +27,16 @@ const UsersQuerySchema = z.object({
 
 const ExportQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
-  sort: z.enum(['signup', 'lastLogin']).default('signup'),
+  provider: z.enum(['all', 'email', 'google', 'github']).default('all'),
+  testFilter: z.enum(['all', 'hide_test', 'only_test']).default('all'),
+  sort: z
+    .enum(['signup', 'lastLogin', 'lastActive', 'workflows', 'cost', 'provider'])
+    .default('signup'),
   order: z.enum(['asc', 'desc']).default('desc'),
+});
+
+const BulkDeleteTestUsersSchema = z.object({
+  ids: z.array(z.string().uuid()).max(500).optional(),
 });
 
 function getAdminActor(req: Request): string | undefined {
@@ -78,6 +92,8 @@ export function createAdminRouter(env: Pick<AppEnv, 'NODE_ENV' | 'ADMIN_API_SECR
         details: {
           actor: getAdminActor(req),
           hasSearch: Boolean(query.search),
+          provider: query.provider,
+          testFilter: query.testFilter,
           sort: query.sort,
           order: query.order,
           page: query.page,
@@ -102,6 +118,8 @@ export function createAdminRouter(env: Pick<AppEnv, 'NODE_ENV' | 'ADMIN_API_SECR
         details: {
           actor: getAdminActor(req),
           hasSearch: Boolean(query.search),
+          provider: query.provider,
+          testFilter: query.testFilter,
           sort: query.sort,
           order: query.order,
         },
@@ -120,6 +138,26 @@ export function createAdminRouter(env: Pick<AppEnv, 'NODE_ENV' | 'ADMIN_API_SECR
     }
   });
 
+  router.post('/users/delete-test', async (req, res, next) => {
+    try {
+      const body = BulkDeleteTestUsersSchema.parse(req.body ?? {});
+      const result = await deleteAllAdminTestUsers(body.ids);
+      await recordAuditLog({
+        action: 'admin.users.bulk_delete_test',
+        resourceType: 'admin_api',
+        details: {
+          actor: getAdminActor(req),
+          deletedCount: result.deletedCount,
+        },
+        ipAddress: req.ip,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, deletedCount: result.deletedCount });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/users/:userId', async (req, res, next) => {
     try {
       const userId = String(req.params.userId ?? '');
@@ -133,6 +171,24 @@ export function createAdminRouter(env: Pick<AppEnv, 'NODE_ENV' | 'ADMIN_API_SECR
       });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ user });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/users/:userId', async (req, res, next) => {
+    try {
+      const userId = String(req.params.userId ?? '');
+      const deleted = await deleteAdminTestUser(userId);
+      await recordAuditLog({
+        action: 'admin.user.delete_test',
+        resourceType: 'admin_api',
+        resourceId: deleted.id,
+        details: { actor: getAdminActor(req), deletedEmail: deleted.email },
+        ipAddress: req.ip,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, deletedId: deleted.id });
     } catch (err) {
       next(err);
     }

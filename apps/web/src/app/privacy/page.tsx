@@ -23,15 +23,27 @@ export default function PrivacyPage() {
 
         <h1 className="text-2xl font-semibold tracking-tight">Privacy Policy</h1>
         <p className="text-xs text-[var(--text-muted)]">
-          Effective Date: December 29, 2026
+          Effective Date: January 1, 2027
         </p>
 
         <section className="space-y-2 text-sm leading-relaxed text-[var(--text-muted)]">
           <h2 className="text-base font-medium text-[var(--text)]">1. Information We Collect</h2>
           <p>
-            FlowForge AI collects the account details you provide when registering (name, email
-            address, and hashed password), workflow definitions you create, and execution logs
-            generated when your workflows run.
+            FlowForge AI collects the account details you provide when registering or signing in
+            (name, email address, OAuth provider identity, profile photo URL, timezone, and hashed
+            password when using email login), workflow metadata and execution logs generated when
+            your workflows run, and optional signup attribution parameters (referrer domain or UTM
+            campaign tags).
+          </p>
+          <p>
+            To protect accounts and operate the platform reliably, we also record operational
+            activity metadata during sign-in and active sessions: login timestamps, session
+            activity timestamps (throttled to at most once every 15 minutes), device type,
+            operating system, browser name, preferred language, approximate city/country derived
+            from edge network headers, and a truncated network prefix (/24 IPv4 or /48 IPv6) plus
+            irreversible HMAC-SHA256 hash. We do not store full raw IP addresses long-term, and
+            administrators can never view your passwords, password hashes, OAuth tokens, API keys,
+            credential values, or workflow configuration secrets.
           </p>
         </section>
 
@@ -55,11 +67,16 @@ export default function PrivacyPage() {
         </section>
 
         <section className="space-y-2 text-sm leading-relaxed text-[var(--text-muted)]">
-          <h2 className="text-base font-medium text-[var(--text)]">3. Data Isolation &amp; Deletion</h2>
+          <h2 className="text-base font-medium text-[var(--text)]">
+            3. Data Isolation, Retention &amp; Deletion
+          </h2>
           <p>
-            Workspaces enforce strict role-based access control (RBAC). You may disconnect or
-            delete any stored credential at any time from the Credentials page, which immediately
-            revokes OAuth access where supported and removes the encrypted secret from the database.
+            Workspaces enforce strict role-based access control (RBAC). Device and session
+            activity telemetry events are automatically purged after 90 days. Audit logs and
+            execution history are retained for operational security and troubleshooting until you
+            delete your workflow or account. You may disconnect or delete any stored credential at
+            any time from the Credentials page, or delete your account from Settings, which removes
+            associated personal data from the database.
           </p>
         </section>
 

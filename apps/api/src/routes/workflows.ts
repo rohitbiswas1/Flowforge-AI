@@ -22,6 +22,11 @@ import { ApiError } from '../middleware/error.js';
 import { syncWorkflowSchedules } from '../queue/scheduler.js';
 import { recordAuditLog } from '../services/audit.js';
 import { selfHealWorkflow } from '../services/self-healer.js';
+import {
+  autoBindWorkspaceCredentials,
+  reconcileWorkspaceCredentialsAndAlerts,
+  syncVersionNodeCredentials,
+} from '../services/credential-binding.js';
 import { resolveUniqueWorkflowName } from '../services/workflow-audit.js';
 import { hashWebhookSecret } from './webhooks.js';
 
@@ -100,12 +105,21 @@ export function createWorkflowsRouter(
       const userId = req.authUser!.id;
       const uniqueName = await resolveUniqueWorkflowName(workspaceId, data.name);
 
-      const defaultGraph = data.graphJson ?? {
+      const baseGraph = data.graphJson ?? {
         name: uniqueName,
         description: data.description,
         privacyMode: data.privacyMode ?? false,
         nodes: [],
         edges: [],
+      };
+      const bound = await autoBindWorkspaceCredentials(
+        workspaceId,
+        (baseGraph.nodes ?? []) as WorkflowNode[],
+      );
+      const defaultGraph = {
+        ...baseGraph,
+        name: uniqueName,
+        nodes: bound.nodes,
       };
 
       const created = await prisma.$transaction(async (tx) => {
@@ -137,6 +151,7 @@ export function createWorkflowsRouter(
                 positionX: n.position.x,
                 positionY: n.position.y,
                 config: (n.config ?? {}) as object,
+                credentialId: n.credentialId ?? null,
               })),
             },
             connections: {
@@ -427,11 +442,15 @@ export function createWorkflowsRouter(
           }
         }
 
-        // Self-heal and re-validate structural/configuration issues before saving
+        // Auto-bind matching healthy credentials on unbound nodes, then self-heal and validate
+        const bound = await autoBindWorkspaceCredentials(
+          workspaceId,
+          data.draftGraphJson.nodes as WorkflowNode[],
+        );
         const healed = selfHealWorkflow({
           name: data.name ?? existing.name,
           description: data.description ?? existing.description ?? undefined,
-          nodes: data.draftGraphJson.nodes as WorkflowNode[],
+          nodes: bound.nodes,
           edges: data.draftGraphJson.edges as WorkflowEdge[],
         });
         const validation = healed.validation;
@@ -484,9 +503,16 @@ export function createWorkflowsRouter(
             status: true,
             privacyMode: true,
             revision: true,
+            currentVersionId: true,
             updatedAt: true,
           },
         });
+
+        await syncVersionNodeCredentials(updated.currentVersionId, healed.graph.nodes);
+        await reconcileWorkspaceCredentialsAndAlerts(workspaceId, {
+          workflowId: existing.id,
+          env,
+        }).catch(() => {});
 
         await recordAuditLog({
           workspaceId,
@@ -706,9 +732,10 @@ export function createWorkflowsRouter(
         } | null;
         const rawNodes = Array.isArray(rawGraph?.nodes) ? rawGraph.nodes : [];
         const rawEdges = Array.isArray(rawGraph?.edges) ? rawGraph.edges : [];
+        const bound = await autoBindWorkspaceCredentials(workspaceId, rawNodes);
         const healed = selfHealWorkflow({
           name: workflow.name,
-          nodes: rawNodes,
+          nodes: bound.nodes,
           edges: rawEdges,
         });
         const nodes = healed.graph.nodes;
@@ -765,7 +792,7 @@ export function createWorkflowsRouter(
           where: { id: workflow.id },
           data: {
             status: WorkflowStatus.ACTIVE,
-            ...(healed.healed || tzNormalized
+            ...(healed.healed || tzNormalized || bound.changed
               ? {
                   draftGraphJson: { ...(rawGraph ?? {}), nodes, edges } as object,
                   revision: { increment: 1 },
@@ -773,6 +800,7 @@ export function createWorkflowsRouter(
               : {}),
           },
         });
+        await syncVersionNodeCredentials(workflow.currentVersionId, nodes);
 
         await syncWorkflowSchedules(workflow.id, workspaceId, nodes, true);
 

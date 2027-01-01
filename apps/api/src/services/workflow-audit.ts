@@ -9,6 +9,10 @@ import {
 } from '@flowforge/shared';
 import type { AppEnv } from '../config/env.js';
 import { syncWorkflowSchedules } from '../queue/scheduler.js';
+import {
+  bindMatchingCredentialsToNodes,
+  syncVersionNodeCredentials,
+} from './credential-binding.js';
 
 const lastAuditByScope = new Map<string, number>();
 const AUDIT_COOLDOWN_MS = 20_000;
@@ -88,7 +92,16 @@ export async function auditActiveWorkflows(options: {
   const workspaceIds = Array.from(new Set(activeWorkflows.map((w) => w.workspaceId)));
   const allCredentials = await prisma.credential.findMany({
     where: { workspaceId: { in: workspaceIds } },
-    select: { id: true, workspaceId: true, provider: true, healthStatus: true, lastError: true },
+    select: {
+      id: true,
+      name: true,
+      workspaceId: true,
+      provider: true,
+      healthStatus: true,
+      lastError: true,
+      lastVerifiedAt: true,
+      createdAt: true,
+    },
   });
   const credsByWs = new Map<string, typeof allCredentials>();
   for (const c of allCredentials) {
@@ -138,10 +151,15 @@ export async function auditActiveWorkflows(options: {
       }
     }
 
-    if (tzChanged) {
+    // Auto-bind matching healthy workspace credentials before evaluating blockers
+    const wsCreds = credsByWs.get(wf.workspaceId) ?? [];
+    const bound = bindMatchingCredentialsToNodes(nodes, wsCreds);
+    const effectiveNodes = bound.nodes;
+
+    if (tzChanged || bound.changed) {
       const nextGraph = {
         ...(rawGraph ?? { name: wf.name, privacyMode: wf.privacyMode }),
-        nodes,
+        nodes: effectiveNodes,
         edges,
       };
       await prisma.workflow.update({
@@ -151,8 +169,13 @@ export async function auditActiveWorkflows(options: {
           revision: { increment: 1 },
         },
       });
-      await syncWorkflowSchedules(wf.id, wf.workspaceId, nodes, true);
-      migratedScheduleWorkflowIds.push(wf.id);
+      if (bound.changed) {
+        await syncVersionNodeCredentials(wf.currentVersionId, effectiveNodes);
+      }
+      if (tzChanged) {
+        await syncWorkflowSchedules(wf.id, wf.workspaceId, effectiveNodes, true);
+        migratedScheduleWorkflowIds.push(wf.id);
+      }
 
       if (migratedFromUtcMsg) {
         await prisma.notification.create({
@@ -170,8 +193,7 @@ export async function auditActiveWorkflows(options: {
     }
 
     // Check activation blockers
-    const wsCreds = credsByWs.get(wf.workspaceId) ?? [];
-    const blockers = findWorkflowBlockers(nodes, edges, wsCreds, { allowServerGeminiKey });
+    const blockers = findWorkflowBlockers(effectiveNodes, edges, wsCreds, { allowServerGeminiKey });
     if (blockers.length > 0) {
       await prisma.workflow.update({
         where: { id: wf.id },
@@ -197,6 +219,16 @@ export async function auditActiveWorkflows(options: {
         },
       });
       pausedWorkflowIds.push(wf.id);
+    } else {
+      await prisma.notification.updateMany({
+        where: {
+          workspaceId: wf.workspaceId,
+          workflowId: wf.id,
+          type: 'WORKFLOW_PAUSED_INVALID',
+          readAt: null,
+        },
+        data: { readAt: new Date() },
+      });
     }
   }
 

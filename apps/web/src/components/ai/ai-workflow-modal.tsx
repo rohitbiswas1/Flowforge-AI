@@ -137,7 +137,13 @@ export function AiWorkflowModal({
   async function handleGenerate(e?: React.FormEvent) {
     e?.preventDefault();
     if (inFlightRef.current || generating || applying) return;
-    if (!activeWorkspace || prompt.trim().length < 3) return;
+    if (!activeWorkspace) return;
+    if (!prompt.trim()) {
+      setError(
+        'Please describe the automation you want to build — for example: "Every morning, fetch open GitHub issues and save them to Google Sheets."',
+      );
+      return;
+    }
     inFlightRef.current = true;
     setGenerating(true);
     setStatusStage('Generating workflow…');
@@ -182,11 +188,21 @@ export function AiWorkflowModal({
 
       const body = (await res.json().catch(() => ({}))) as {
         proposal?: AiProposal;
-        error?: { message?: string };
+        error?: { code?: string; message?: string };
       };
 
       if (!res.ok || !body.proposal) {
-        setError(body.error?.message ?? 'AI generation failed. Please check your prompt and retry.');
+        const isUnclear =
+          res.status === 422 ||
+          body.error?.code === 'PROMPT_UNCLEAR' ||
+          body.error?.code === 'VALIDATION_ERROR';
+        setError(
+          isUnclear
+            ? (body.error?.code === 'PROMPT_UNCLEAR' && body.error.message
+                ? body.error.message
+                : 'Could not understand that request as an automation. Please describe the trigger, data source, and destination — or pick one of the example prompts above.')
+            : body.error?.message ?? 'AI generation failed. Please check your prompt and retry.',
+        );
         return;
       }
 
@@ -374,7 +390,7 @@ export function AiWorkflowModal({
             <Button variant="ghost" size="sm" disabled={generating || applying} onClick={handleClose}>
               {savedWorkflowId ? 'Done' : 'Cancel'}
             </Button>
-            <Button type="submit" size="sm" disabled={generating || applying || prompt.trim().length < 3}>
+            <Button type="submit" size="sm" disabled={generating || applying || prompt.trim().length === 0}>
               {generating ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" /> {statusStage || 'Generating workflow…'}

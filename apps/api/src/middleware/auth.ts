@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { jwtVerify } from 'jose';
 import { prisma, WorkspaceRole } from '@flowforge/database';
+import { touchUserSessionActivity } from '../services/user-activity.js';
 import { ApiError } from './error.js';
 
 export interface AuthenticatedUser {
@@ -53,14 +54,26 @@ export function createAuthMiddleware(authSecret: string) {
 
       const user = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, email: true, name: true },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          timezone: true,
+          lastLoginAt: true,
+          lastActiveAt: true,
+          loginCount: true,
+          lastLoginProvider: true,
+        },
       });
 
       if (!user) {
         throw new ApiError(401, 'UNAUTHORIZED', 'User account not found.');
       }
 
-      req.authUser = user;
+      req.authUser = { id: user.id, email: user.email, name: user.name };
+      if (process.env.NODE_ENV !== 'test' || req.headers['x-track-activity'] === 'true') {
+        void touchUserSessionActivity({ user, req, authSecret });
+      }
       next();
     } catch (err) {
       if (err instanceof ApiError) {

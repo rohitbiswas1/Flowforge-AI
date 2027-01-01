@@ -252,6 +252,7 @@ export function DoctorModal({
   repairError,
   onRequestRepair,
   onApplyRepair,
+  onApplyCredentialFix,
 }: {
   open: boolean;
   onClose: () => void;
@@ -266,9 +267,12 @@ export function DoctorModal({
   repairError: string | null;
   onRequestRepair: (privacyConsent: boolean) => void;
   onApplyRepair: (graph: WorkflowGraph) => void;
+  onApplyCredentialFix?: (nodeId: string, credentialId: string) => Promise<void> | void;
 }) {
   const [tab, setTab] = React.useState<'doctor' | 'explainer'>('doctor');
   const [privacyConsent, setPrivacyConsent] = React.useState(false);
+  const [selectedCredByNode, setSelectedCredByNode] = React.useState<Record<string, string>>({});
+  const [applyingCredNode, setApplyingCredNode] = React.useState<string | null>(null);
 
   return (
     <Dialog
@@ -368,6 +372,53 @@ export function DoctorModal({
                   <p className="mt-1 text-[11px] text-emerald-400">
                     Fix: {f.recommendedSolution}
                   </p>
+                  {f.credentialFix && f.credentialFix.options.length > 0 && onApplyCredentialFix && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-2">
+                      <select
+                        aria-label={`Select credential for ${f.affectedNodeLabel ?? f.credentialFix.nodeId}`}
+                        value={
+                          selectedCredByNode[f.credentialFix.nodeId] ??
+                          f.credentialFix.options.find((o) => o.healthStatus === 'HEALTHY')?.id ??
+                          f.credentialFix.options[0]?.id ??
+                          ''
+                        }
+                        onChange={(e) => {
+                          const nodeId = f.credentialFix!.nodeId;
+                          const val = e.target.value;
+                          setSelectedCredByNode((prev) => ({ ...prev, [nodeId]: val }));
+                        }}
+                        className="h-7 flex-1 min-w-[160px] rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--text)]"
+                      >
+                        {f.credentialFix.options.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.name} ({opt.healthStatus})
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        disabled={applyingCredNode === f.credentialFix.nodeId}
+                        onClick={async () => {
+                          const fix = f.credentialFix!;
+                          const chosen =
+                            selectedCredByNode[fix.nodeId] ??
+                            fix.options.find((o) => o.healthStatus === 'HEALTHY')?.id ??
+                            fix.options[0]?.id;
+                          if (!chosen) return;
+                          setApplyingCredNode(fix.nodeId);
+                          try {
+                            await onApplyCredentialFix(fix.nodeId, chosen);
+                          } finally {
+                            setApplyingCredNode(null);
+                          }
+                        }}
+                      >
+                        {applyingCredNode === f.credentialFix.nodeId
+                          ? 'Applying...'
+                          : 'Apply Credential'}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

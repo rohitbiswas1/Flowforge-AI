@@ -9,7 +9,10 @@ export const AiGenerateRequestSchema = z.object({
   prompt: z
     .string()
     .trim()
-    .min(3, 'Please describe the workflow you want to build.')
+    .min(
+      1,
+      'Please describe the workflow you want to build (for example: "Every morning, fetch open GitHub issues and save them to Google Sheets.").',
+    )
     .max(2000, 'Prompt must be at most 2000 characters.'),
   language: AiLanguageSchema.default('auto'),
   model: z.string().trim().min(1).max(100).optional(),
@@ -22,7 +25,7 @@ export const AiEditRequestSchema = z.object({
   instruction: z
     .string()
     .trim()
-    .min(3, 'Please enter an edit instruction.')
+    .min(1, 'Please describe the change you want to make to this workflow.')
     .max(2000, 'Instruction must be at most 2000 characters.'),
   currentGraph: WorkflowGraphSchema,
   language: AiLanguageSchema.default('auto'),

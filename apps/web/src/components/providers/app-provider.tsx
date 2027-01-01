@@ -82,6 +82,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       'UTC',
     );
     setUserTimezoneState(browserTz);
+
+    if (typeof window !== 'undefined' && !document.cookie.includes('ff_attrib=')) {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const utmSource = sp.get('utm_source')?.trim() || undefined;
+        const utmMedium = sp.get('utm_medium')?.trim() || undefined;
+        const utmCampaign = sp.get('utm_campaign')?.trim() || undefined;
+        let referrerDomain: string | undefined;
+        if (document.referrer) {
+          try {
+            const refUrl = new URL(document.referrer);
+            if (refUrl.hostname && refUrl.hostname !== window.location.hostname) {
+              referrerDomain = refUrl.hostname.slice(0, 120);
+            }
+          } catch {
+            // ignore invalid referrer
+          }
+        }
+        const source = utmSource || referrerDomain || 'direct';
+        const attrib = {
+          source,
+          ...(referrerDomain ? { referrer: referrerDomain } : {}),
+          ...(utmSource ? { utmSource } : {}),
+          ...(utmMedium ? { utmMedium } : {}),
+          ...(utmCampaign ? { utmCampaign } : {}),
+        };
+        document.cookie = `ff_attrib=${encodeURIComponent(JSON.stringify(attrib))}; path=/; max-age=${7 * 86400}; samesite=lax`;
+      } catch {
+        // ignore cookie errors
+      }
+    }
   }, []);
 
   const setUserTimezone = React.useCallback((tz: string) => {
@@ -172,7 +203,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (status === 'authenticated') {
       void refreshWorkspaces();
-      fetch('/api/backend/auth/me', { cache: 'no-store' })
+      const tz =
+        typeof Intl !== 'undefined'
+          ? normalizeTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', 'UTC')
+          : 'UTC';
+      fetch('/api/backend/auth/me', {
+        cache: 'no-store',
+        headers: { 'x-client-tz': tz },
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { user?: { timezone?: string } } | null) => {
           if (d?.user?.timezone && d.user.timezone !== 'UTC') {

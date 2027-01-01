@@ -30,18 +30,21 @@ export interface GeminiClientOptions {
 export const FALLBACK_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
   'gemini-2.0-flash',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
 ];
 
 const EXCLUDED_MODEL_PATTERN =
-  /image|imagen|veo|embedding|aqa|tts|audio|live|transcribe|computer-use|robotics|deep-research|learnlm|lyria|gemma|nano|banana/i;
+  /image|imagen|veo|embedding|aqa|tts|audio|live|transcribe|computer-use|robotics|deep-research|learnlm|lyria|gemma|nano|banana|omni|helium|carbon|hydrogen|neon|argon|preview|exp|experimental|customtools|latest$/i;
+
+const ALLOWED_TEXT_JSON_GEMINI_MODEL_PATTERN =
+  /^gemini-(?:2\.0|2\.5|3\.0|3\.5)-(?:flash|flash-lite|pro)(?:-\d{3})?$/i;
 
 export function isTextCapableGeminiModel(rawName: string): boolean {
   const shortName = rawName.replace(/^models\//, '').trim();
   if (!shortName.startsWith('gemini-')) return false;
-  return !EXCLUDED_MODEL_PATTERN.test(shortName);
+  if (EXCLUDED_MODEL_PATTERN.test(shortName)) return false;
+  return ALLOWED_TEXT_JSON_GEMINI_MODEL_PATTERN.test(shortName);
 }
 
 const verifiedModelsCache = new Map<string, number>();
