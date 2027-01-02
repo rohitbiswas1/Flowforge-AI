@@ -2,6 +2,25 @@
 
 All notable changes to FlowForge AI are documented in this file.
 
+## [0.3.1] — 2027-01-01 (Admin API, Telemetry & Production Fixes)
+
+### Added
+- **Server-Only Admin API (`/api/v1/admin/*`)**:
+  - Added `apps/api/src/middleware/admin-auth.ts` (`ADMIN_API_SECRET` constant-time SHA-256 `timingSafeEqual` verification), `apps/api/src/routes/admin.ts` (rate-limited at 60 req/min in prod + server-side `AuditLog` tracking), and `apps/api/src/services/admin-analytics.ts`.
+  - Endpoints: `GET /stats`, `GET /users` (search, provider/test filters, sorting, pagination), `GET /users/:userId` (identity, activity, device/network, workspaces, workflow metadata, recent 20 executions, integration status, AI usage windows/model breakdown/quota, plan), `GET /users/export.csv` (with formula-injection neutralization), `DELETE /users/:userId`, and `POST /users/delete-test` (restricted to flagged test/`@example.com`/`.local`/`.test` accounts).
+- **Database Migrations & Privacy-Safe Telemetry**:
+  - Added `packages/database/prisma/migrations/20261230043000_add_user_login_tracking/migration.sql` (`User.lastLoginAt`, `User.loginCount`, `User.lastLoginProvider`).
+  - Added `packages/database/prisma/migrations/20270101091000_add_user_activity_and_profile_fields/migration.sql` (`User.lastActiveAt`, signup attribution fields, plan fields, `isTestAccount`, `UserActivityEvent` table, and idempotent backfill for pre-existing active users).
+  - Added `packages/shared/src/telemetry.ts` and `apps/api/src/services/user-activity.ts` (parses device/OS/browser/language/approx location, stores truncated `/24` or `/48` IP prefixes and 16-char HMAC-SHA256 IP hashes only, never raw IPs, with 90-day event retention).
+- **Integration & Unit Tests**: Added `apps/api/src/admin.test.ts`.
+
+### Fixed
+- **Login & Active Session Tracking**: Tracked `lastLoginAt`, `lastActiveAt`, `loginCount`, and `lastLoginProvider` across NextAuth (`apps/web/src/auth.ts`) and API login (`apps/api/src/routes/auth.ts`); added throttled (max once/15min) `lastActiveAt` updates and missing-login backfill in `requireAuth` (`apps/api/src/middleware/auth.ts`); updated `Active Users (7d)` to include both recent logins and active sessions.
+- **Credential Auto-Binding & Usage Counts**: Added `apps/api/src/services/credential-binding.ts` to auto-bind matching `HEALTHY` credentials across workflows, templates, AI drafts, OAuth connects, audits, and editor load; fixed `workflowsUsingCount` on `GET /credentials` to reflect active workflow graphs; cleared resolved `WORKFLOW_PAUSED_INVALID` dashboard alerts; and added one-click per-node **Select credential -> Apply Credential** fixes in Workflow Doctor (`packages/shared/src/doctor.ts`, `apps/api/src/services/workflow-doctor.ts`, `apps/web/src/components/editor/doctor-simulation-modals.tsx`, `apps/web/src/components/editor/workflow-editor.tsx`).
+- **Nonsense Prompt Guidance**: Updated `packages/shared/src/ai.ts`, `apps/api/src/ai/workflow-generator.ts`, and `apps/web/src/components/ai/ai-workflow-modal.tsx` so short/gibberish prompts show friendly `422 PROMPT_UNCLEAR` guidance without creating a draft.
+- **Gemini Model Dropdown**: Tightened `isTextCapableGeminiModel` and `FALLBACK_GEMINI_MODELS` in `apps/api/src/ai/gemini-client.ts` and `apps/api/src/routes/ai.ts` to include only verified stable text/JSON Gemini models (`gemini-3.5-flash-lite` default) and exclude `gemini-4-*`, `gemini-omni-*`, codenames (`helium`, `carbon`, `hydrogen`, `neon`, `argon`), and unverified previews.
+- **Privacy Policy**: Updated `apps/web/src/app/privacy/page.tsx` with operational telemetry, truncated/hashed IP handling, signup attribution, and retention disclosures.
+
 ## [0.3.0] — 2026-11-29 (Phases 6–8)
 
 ### Fixed (Phase 8.1 Audit)
